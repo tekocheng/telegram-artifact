@@ -1,0 +1,161 @@
+name: Deploy Telegram Bot
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "bot/worker.js"
+      - "bot/src/**"
+      - "bot/wrangler.toml"
+  workflow_dispatch:
+    inputs:
+      worker_name:
+        description: "Override Cloudflare Worker name (default: CLOUDFLARE_WORKER_NAME var or bot/wrangler.toml)"
+        type: string
+        default: ""
+      dry_run:
+        description: "Validate syntax and unit tests only without deploying to Cloudflare"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-telegram-bot
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Validate & deploy Cloudflare Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate bot/worker.js syntax and unit tests
+        run: |
+          set -euo pipefail
+          node --check bot/worker.js
+          for f in bot/src/*.js; do node --check "$f"; done
+          python3 -m unittest tests/test_telegram_bot_worker.py -v
+
+      - name: Resolve Worker target and check Cloudflare credentials
+        id: creds
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          IN_WORKER_NAME: ${{ inputs.worker_name }}
+          VAR_WORKER_NAME: ${{ vars.CLOUDFLARE_WORKER_NAME }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+
+          worker_name="${IN_WORKER_NAME:-${VAR_WORKER_NAME:-}}"
+          if [[ -z "${worker_name}" ]]; then
+            worker_name="$(sed -n 's/^name[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' bot/wrangler.toml | head -n1)"
+          fi
+          worker_name="$(printf '%s' "${worker_name}" | tr -d '[:space:]')"
+          if [[ ! "${worker_name}" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
+            echo "::error::Invalid Cloudflare Worker name '${worker_name}'. Expected lowercase letters, digits, and hyphens."
+            exit 1
+          fi
+          echo "worker_name=${worker_name}" >> "${GITHUB_OUTPUT}"
+
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            echo "ready=false" >> "${GITHUB_OUTPUT}"
+            echo "Dry-run enabled; validated bot/worker.js for Worker '${worker_name}' without deploying."
+            {
+              echo "### Deploy Telegram Bot (Dry-Run)"
+              echo ""
+              echo "- **Worker**: \`${worker_name}\`"
+              echo "- **Status**: Syntax and unit tests passed (deploy skipped)."
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
+          missing=()
+          [[ -n "${CF_API_TOKEN}" ]] || missing+=("CLOUDFLARE_API_TOKEN")
+          [[ -n "${CF_ACCOUNT_ID}" ]] || missing+=("CLOUDFLARE_ACCOUNT_ID")
+
+          if (( ${#missing[@]} > 0 )); then
+            echo "ready=false" >> "${GITHUB_OUTPUT}"
+            joined="$(IFS=', '; echo "${missing[*]}")"
+            if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+              echo "::error::Missing Cloudflare secret(s): ${joined}. Add them in Repository Settings -> Secrets and variables -> Actions."
+              exit 1
+            fi
+            echo "::notice::Skipping Cloudflare Worker auto-deploy because ${joined} is not configured yet."
+            {
+              echo "### Deploy Telegram Bot (Skipped)"
+              echo ""
+              echo "Missing GitHub Actions secret(s): \`${joined}\`."
+              echo "Configure them in **Settings -> Secrets and variables -> Actions** to enable automatic deploys on push."
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
+          echo "ready=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Deploy Worker to Cloudflare
+        id: deploy
+        if: ${{ steps.creds.outputs.ready == 'true' }}
+        working-directory: bot
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_NAME: ${{ steps.creds.outputs.worker_name }}
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4 deploy --name "${WORKER_NAME}" --keep-vars
+          {
+            echo "### Deploy Telegram Bot"
+            echo ""
+            echo "- **Worker**: \`${WORKER_NAME}\`"
+            echo "- **Commit**: \`${GITHUB_SHA:0:12}\`"
+            echo "- **Vars & Secrets**: Preserved via \`--keep-vars\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Notify Admin via Telegram
+        if: ${{ always() && steps.creds.outputs.ready == 'true' }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID || vars.TELEGRAM_ADMIN_CHAT_ID }}
+          WORKER_NAME: ${{ steps.creds.outputs.worker_name }}
+          DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
+          SHORT_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, "scripts")
+          import gh_http
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          admin = os.environ.get("TELEGRAM_ADMIN_CHAT_ID", "").strip()
+          if not token or not admin:
+              print("Admin Telegram notification skipped (TELEGRAM_BOT_TOKEN or TELEGRAM_ADMIN_CHAT_ID unset).")
+              raise SystemExit(0)
+
+          worker = os.environ.get("WORKER_NAME", "worker")
+          outcome = os.environ.get("DEPLOY_OUTCOME", "unknown")
+          sha = os.environ.get("SHORT_SHA", "")[:12]
+          run_url = os.environ.get("RUN_URL", "")
+          status = "deployed" if outcome == "success" else f"deploy {outcome}"
+          lines = [f"Cloudflare Worker {status}: {worker} ({sha})"]
+          if run_url:
+              lines.append(run_url)
+          gh_http.send_telegram_text(
+              token,
+              "",
+              "\n".join(lines),
+              label="Telegram bot deploy notification",
+              verbose=True,
+          )
+          PY

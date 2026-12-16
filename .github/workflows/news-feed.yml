@@ -1,0 +1,129 @@
+name: Telegram News Feed
+
+# Polls curated upstream GitHub Releases, SUSFS GitLab commits, AOSPA GitHub commits,
+# Linux/Kernel RSS, Android Security Bulletins, and upstream CI runs.
+# Primary trigger: Cloudflare Worker Cron (`bot/wrangler.toml`, `17 */2 * * *`).
+# Off-peak backup trigger: native GitHub Actions cron (`47 */4 * * *`).
+# Set Repository Variable NEWS_FEED_ENABLED=false to pause both scheduled triggers.
+
+on:
+  schedule:
+    - cron: "47 */4 * * *"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "News action to perform"
+        type: choice
+        required: true
+        default: poll
+        options:
+          - poll
+          - refresh-directory
+          - repin-directory
+          - mute
+          - unmute
+          - announce
+      feed_id:
+        description: "Optional feed ID (required for mute/unmute)"
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: "Preview in Step Summary without posting or saving state"
+        type: boolean
+        required: false
+        default: false
+      force_post:
+        description: "Post latest matching item even if already seen (updates state)"
+        type: boolean
+        required: false
+        default: false
+      seed_only:
+        description: "Seed current upstream items into telegram-news-state without posting"
+        type: boolean
+        required: false
+        default: false
+      announce_target:
+        description: "Target for announce action (news = news channel, channel = main build channel)"
+        type: choice
+        required: false
+        default: news
+        options:
+          - news
+          - channel
+      announce_text:
+        description: "Announcement text for action=announce (zero emojis, zero builder links)"
+        type: string
+        required: false
+        default: ""
+      announce_silent:
+        description: "Send announcement without notification sound"
+        type: boolean
+        required: false
+        default: false
+      scheduled_trigger:
+        description: "Internal flag set by Cloudflare Worker Cron so NEWS_FEED_ENABLED=false pauses it"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: news-feed
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish Telegram news feed
+    if: ${{ (github.event_name != 'schedule' && inputs.scheduled_trigger != true) || vars.NEWS_FEED_ENABLED != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run Telegram News Feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_NEWS_CHAT_ID: ${{ secrets.TELEGRAM_NEWS_CHAT_ID || vars.TELEGRAM_NEWS_CHAT_ID }}
+          TELEGRAM_NEWS_TOPIC_ID: ${{ secrets.TELEGRAM_NEWS_TOPIC_ID || vars.TELEGRAM_NEWS_TOPIC_ID }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_TOPIC_ID: ${{ secrets.TELEGRAM_TOPIC_ID || vars.TELEGRAM_TOPIC_ID }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID || vars.TELEGRAM_ADMIN_CHAT_ID }}
+          IN_ACTION: ${{ inputs.action || 'poll' }}
+          IN_FEED_ID: ${{ inputs.feed_id || '' }}
+          IN_DRY_RUN: ${{ inputs.dry_run || false }}
+          IN_FORCE_POST: ${{ inputs.force_post || false }}
+          IN_SEED_ONLY: ${{ inputs.seed_only || false }}
+          IN_ANNOUNCE_TARGET: ${{ inputs.announce_target || 'news' }}
+          ANNOUNCE_TEXT: ${{ inputs.announce_text || '' }}
+          IN_ANNOUNCE_SILENT: ${{ inputs.announce_silent || false }}
+        run: |
+          set -euo pipefail
+          args=(
+            --action "${IN_ACTION}"
+            --config config/news-feeds.json
+            --announce-target "${IN_ANNOUNCE_TARGET}"
+            --step-summary "${GITHUB_STEP_SUMMARY}"
+          )
+          if [[ -n "${IN_FEED_ID}" ]]; then
+            args+=(--feed "${IN_FEED_ID}")
+          fi
+          if [[ "${IN_DRY_RUN}" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          if [[ "${IN_FORCE_POST}" == "true" ]]; then
+            args+=(--force-post)
+          fi
+          if [[ "${IN_SEED_ONLY}" == "true" ]]; then
+            args+=(--seed-only)
+          fi
+          if [[ "${IN_ANNOUNCE_SILENT}" == "true" ]]; then
+            args+=(--announce-silent)
+          fi
+          python3 scripts/news_feed.py "${args[@]}"

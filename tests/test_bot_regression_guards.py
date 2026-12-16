@@ -534,6 +534,54 @@ console.log('BOT_GUARD_OK');
         self.assertTrue(any(c["body"].get("parse_mode") == "HTML" for c in sends))
         self.assertTrue(any("parse_mode" not in c["body"] for c in sends))
 
+    @unittest.skipUnless(NODE, "node is required to test bot/worker.js")
+    def test_worker_device_options_and_restore_zip_filtering(self) -> None:
+        js = """
+        import * as w from './bot/worker.js';
+        const badDev = w.parsePreflightCommand('evolutionx device=unknown_phone');
+        const goodDev = w.parsePreflightCommand('evolutionx device=marble');
+        const rb = w.summarizeRollbackCandidates(
+          [
+            { tag_name: 'restore-only-r1', name: 'Restore only', published_at: '2026-04-12T10:00:00Z', assets: [{ name: 'restore-boot-marble.zip', size: 1000 }] },
+            { tag_name: 'evo-r2', name: 'Evolution X r2', published_at: '2026-04-12T10:00:00Z', assets: [{ name: 'restore-boot-marble.zip', size: 1000 }, { name: 'EvoX-marble-KSUN.zip', size: 22000000 }] },
+          ],
+          'tekocheng/kernel-builder',
+          ''
+        );
+        const diff = w.formatReleaseDiff(
+          { tag_name: 'evo-r1', body: '<!-- release-audit: {"source":"evolutionx","entries":[{"key":"evolutionx/ksun","image_size_bytes":20971520}]} -->', assets: [{ name: 'restore-boot-marble.zip', size: 1048576 }, { name: 'EvoX-r1.zip', size: 20971520 }] },
+          { tag_name: 'evo-r2', body: '<!-- release-audit: {"source":"evolutionx","entries":[{"key":"evolutionx/ksun","image_size_bytes":20971520}]} -->', assets: [{ name: 'restore-boot-marble.zip', size: 1048576 }, { name: 'EvoX-r2.zip', size: 22020096 }] },
+          'tekocheng/kernel-builder'
+        );
+        console.log(JSON.stringify({
+          badDev,
+          goodDev,
+          rbText: rb.text,
+          diffText: diff.text,
+          aospOk: w.parseQuickCommand('aosp', 'evolutionx next device=marble'),
+          aospBad: w.parseQuickCommand('aosp', 'evolutionx device=unknown_phone'),
+          aospaOk: w.parseQuickCommand('aospa', 'next dev=marble'),
+          pzqqtBlocked: w.parseQuickCommand('melt', 'device=marble'),
+          dryOk: w.parseDryRunCommand('evolutionx device=marble'),
+          dryBad: w.parseDryRunCommand('evolutionx dev=unknown_phone'),
+        }));
+        """
+        proc = subprocess.run([NODE, "--input-type=module", "-e", js], cwd=str(ROOT), capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertIn("Unknown device", res["badDev"]["error"])
+        self.assertEqual(res["goodDev"]["inputs"]["device"], "marble")
+        self.assertNotIn("restore-only-r1", res["rbText"])
+        self.assertIn("evo-r2", res["rbText"])
+        self.assertIn("1 ZIP", res["rbText"])
+        self.assertIn("20.0 MiB -&gt; 21.0 MiB", res["diffText"])
+        self.assertEqual(res["aospOk"]["inputs"]["device"], "marble")
+        self.assertIn("Unknown device", res["aospBad"]["error"])
+        self.assertEqual(res["aospaOk"]["inputs"]["device"], "marble")
+        self.assertIn("marble", res["pzqqtBlocked"]["error"])
+        self.assertEqual(res["dryOk"]["inputs"]["device"], "marble")
+        self.assertIn("Unknown device", res["dryBad"]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

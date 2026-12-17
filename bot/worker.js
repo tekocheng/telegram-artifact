@@ -66,6 +66,7 @@ import {
   summarizeNewsState,
   parseEditCaptionCommand,
   parsePinIndexCommand,
+  parsePromoteAppCommand,
   parsePromoteCommand,
 } from "./src/channel_news.js";
 import {
@@ -1504,6 +1505,7 @@ function helpText() {
     "- /changelog [rom] — Live upstream commits since last release + risk level + [Build Now]",
     "- /compat <uname> — Match uname -r against compatible kernel & AOSPA LKM releases",
     "- /promote <tag> [dry] — Promote draft/beta release to stable & publish ZIP to channel",
+    "- /promoteapp [tag|latest] [dry] [note] — Verify & publish signed KerneLab APK release to channel",
     "- /yank <tag> [reason] [--announce] [dry] — Pull published release back to draft & prune index",
     "- /channel — Inspect live pinned channel index slots and manage promoted posts",
     "- /news [check | dry [feed] | seed [feed] | force <feed> | mute <feed> | unmute <feed> | directory | repin | <feed>] — Automated news feeds & pinned directory",
@@ -1662,6 +1664,7 @@ export {
   summarizeNewsState,
   parseEditCaptionCommand,
   parsePinIndexCommand,
+  parsePromoteAppCommand,
   parsePromoteCommand,
   UPSTREAM_HIGH_RISK_PREFIXES,
   UPSTREAM_MEDIUM_RISK_PREFIXES,

@@ -412,22 +412,27 @@ export function createOpsCallbackHandler(deps) {
       return false;
     }
 
-    if (data.startsWith("promote:")) {
+    if (data.startsWith("promote:") || data.startsWith("klpromote:")) {
+      const isApp = data.startsWith("klpromote:");
+      const prefix = isApp ? "klpromote" : "promote";
       const firstColon = data.indexOf(":");
       const secondColon = data.indexOf(":", firstColon + 1);
       const action = secondColon > firstColon ? data.slice(firstColon + 1, secondColon) : "";
       const tag = secondColon > firstColon ? data.slice(secondColon + 1).trim() : "";
-      if (!tag || !/^[A-Za-z0-9._-]+$/.test(tag) || isProtectedInternalTag(tag)) {
+      const validTag = isApp
+        ? /^(?:latest|v?[0-9][0-9A-Za-z._-]{0,48})$/.test(tag)
+        : /^[A-Za-z0-9._-]+$/.test(tag);
+      if (!tag || !validTag || isProtectedInternalTag(tag)) {
         await tgApi(env, "answerCallbackQuery", {
           callback_query_id: cb.id,
-          text: "Invalid or protected release tag.",
+          text: isApp ? "Invalid KerneLab release tag." : "Invalid or protected release tag.",
           show_alert: true,
         });
         return true;
       }
       const existingRows = Array.isArray(msg.reply_markup?.inline_keyboard)
         ? msg.reply_markup.inline_keyboard.filter(
-            (row) => Array.isArray(row) && !row.some((btn) => String(btn?.callback_data || "").startsWith("promote:")),
+            (row) => Array.isArray(row) && !row.some((btn) => String(btn?.callback_data || "").startsWith(`${prefix}:`)),
           )
         : [];
       const markupBase = { chat_id: msg.chat.id, message_id: msg.message_id };
@@ -438,8 +443,8 @@ export function createOpsCallbackHandler(deps) {
           reply_markup: {
             inline_keyboard: [
               [
-                { text: "Confirm Promote", callback_data: `promote:go:${tag}` },
-                { text: "Cancel", callback_data: `promote:no:${tag}` },
+                { text: "Confirm Promote", callback_data: `${prefix}:go:${tag}` },
+                { text: "Cancel", callback_data: `${prefix}:no:${tag}` },
               ],
               ...existingRows,
             ],
@@ -447,7 +452,7 @@ export function createOpsCallbackHandler(deps) {
         });
         await tgApi(env, "answerCallbackQuery", {
           callback_query_id: cb.id,
-          text: `Tap Confirm Promote to publish ${tag} to public channel.`,
+          text: `Tap Confirm Promote to publish ${isApp ? `KerneLab ${tag}` : tag} to public channel.`,
         });
         return true;
       }
@@ -457,7 +462,7 @@ export function createOpsCallbackHandler(deps) {
           ...markupBase,
           reply_markup: {
             inline_keyboard: [
-              [{ text: "Promote to Public", callback_data: `promote:ask:${tag}` }],
+              [{ text: "Promote to Public", callback_data: `${prefix}:ask:${tag}` }],
               ...existingRows,
             ],
           },
@@ -467,11 +472,12 @@ export function createOpsCallbackHandler(deps) {
       }
 
       if (action === "go" || action === "run") {
-        const dispatched = await dispatchWorkflow(env, {
-          workflow: "promote-release.yml",
-          label: `Promote Release ${tag}`,
-          inputs: { tag, send_public: "true", dry_run: "false", force: "false" },
-        });
+        const workflow = isApp ? "promote-kernelab.yml" : "promote-release.yml";
+        const label = isApp ? `Promote KerneLab ${tag}` : `Promote Release ${tag}`;
+        const inputs = isApp
+          ? { tag, note: "", dry_run: "false" }
+          : { tag, send_public: "true", dry_run: "false", force: "false" };
+        const dispatched = await dispatchWorkflow(env, { workflow, label, inputs });
         if (dispatched.ok) {
           await tgApi(env, "editMessageReplyMarkup", {
             ...markupBase,
@@ -480,11 +486,14 @@ export function createOpsCallbackHandler(deps) {
           await tgApi(env, "sendMessage", {
             chat_id: msg.chat.id,
             ...(msg.message_thread_id ? { message_thread_id: msg.message_thread_id } : {}),
-            text: `Promotion started: Promote Release ${tag}\nWorkflow: promote-release.yml`,
+            text: `${isApp ? `KerneLab promotion started: ${tag}` : `Promotion started: ${label}`}\nWorkflow: ${workflow}`,
             disable_web_page_preview: true,
             reply_markup: { inline_keyboard: [[{ text: "Open Actions", url: dispatched.actionsUrl }]] },
           });
-          await tgApi(env, "answerCallbackQuery", { callback_query_id: cb.id, text: `Promoting ${tag}...` });
+          await tgApi(env, "answerCallbackQuery", {
+            callback_query_id: cb.id,
+            text: isApp ? `Promoting KerneLab ${tag}...` : `Promoting ${tag}...`,
+          });
         } else {
           await tgApi(env, "answerCallbackQuery", {
             callback_query_id: cb.id,

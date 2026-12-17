@@ -768,3 +768,29 @@ export function parsePromoteCommand(rest) {
     inputs: { tag, send_public, dry_run, force },
   };
 }
+
+export function parsePromoteAppCommand(rest) {
+  const tokens = String(rest || "").trim().split(/\s+/).filter(Boolean);
+  let tag = "latest";
+  let dry_run = "false";
+  const noteParts = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const low = tok.toLowerCase();
+    if (i === 0 && (low === "latest" || /^v?[0-9][0-9A-Za-z._-]{0,48}$/.test(tok))) {
+      tag = low === "latest" ? "latest" : tok;
+    } else if (low === "dry" || low === "dry_run" || low === "--dry") {
+      dry_run = "true";
+    } else if (i === 0 && !low.startsWith("--")) {
+      return { error: `Invalid KerneLab release tag '${tok}'. Use v1.0.1 or latest.` };
+    } else {
+      noteParts.push(tok);
+    }
+  }
+  const note = stripNewsEmojis(noteParts.join(" ")).trim().slice(0, 180);
+  return {
+    workflow: "promote-kernelab.yml",
+    label: `Promote KerneLab ${tag}${dry_run === "true" ? " (dry-run)" : ""}`,
+    inputs: { tag, note, dry_run },
+  };
+}

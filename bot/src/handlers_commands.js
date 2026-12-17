@@ -17,6 +17,7 @@ import {
   parseEditCaptionCommand,
   parseNewsCommand,
   parsePinIndexCommand,
+  parsePromoteAppCommand,
   parsePromoteCommand,
   parseYankCommand,
   renderAnnounceConfirm,
@@ -243,6 +244,23 @@ export function createMessageHandler(deps) {
           text: view.text,
           ...(view.parse_mode ? { parse_mode: view.parse_mode } : {}),
           ...(view.reply_markup ? { reply_markup: view.reply_markup } : {}),
+        });
+        return;
+      }
+
+      if (cmd === "promoteapp" || cmd === "kernelab") {
+        const parsed = parsePromoteAppCommand(rest);
+        if (!parsed || parsed.error) {
+          await tgApi(env, "sendMessage", { ...replyBase, text: `Error: ${parsed ? parsed.error : "Invalid command."}` });
+          return;
+        }
+        const dispatched = await dispatchWorkflow(env, parsed);
+        await tgApi(env, "sendMessage", {
+          ...replyBase,
+          text: dispatched.ok
+            ? `KerneLab promotion started: ${parsed.label}\nWorkflow: promote-kernelab.yml`
+            : `Failed to dispatch promote-kernelab.yml: ${dispatched.error}`,
+          ...(dispatched.ok ? { reply_markup: { inline_keyboard: [[{ text: "Open Actions", url: dispatched.actionsUrl }]] } } : {}),
         });
         return;
       }

@@ -50,7 +50,16 @@ def validate() -> list[str]:
     require(deploy_wf.is_file(), ".github/workflows/deploy-bot.yml must exist")
     news_wf = ROOT / ".github" / "workflows" / "news-feed.yml"
     require(news_wf.is_file(), ".github/workflows/news-feed.yml must exist")
-    return ["config/news-feeds.json", "bot/worker.js", "bot/wrangler.toml", ".github/workflows/deploy-bot.yml", ".github/workflows/news-feed.yml"]
+    promote_app_wf = ROOT / ".github" / "workflows" / "promote-kernelab.yml"
+    require(promote_app_wf.is_file(), ".github/workflows/promote-kernelab.yml must exist")
+    return [
+        "config/news-feeds.json",
+        "bot/worker.js",
+        "bot/wrangler.toml",
+        ".github/workflows/deploy-bot.yml",
+        ".github/workflows/news-feed.yml",
+        ".github/workflows/promote-kernelab.yml",
+    ]
 
 
 def main() -> None:

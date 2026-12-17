@@ -12,7 +12,8 @@ Pemisahan operasional bot dan polling berita berkala dari `tekocheng/kernel-buil
 
 - **Routing Dual-Repo (`bot/src/core.js`)**:
   - `GH_REPO` (default: `tekocheng/kernel-builder`): seluruh workflow build kernel, preflight, promote release, channel index, cleanup, dan digest (`build-*.yml`, `promote-release.yml`, `channel-manager.yml`, `weekly-digest.yml`, `check-updates.yml`, `auto-build.yml`, `clean-releases.yml`, `preflight.yml`, `state-backup.yml`).
-  - `TELEGRAM_REPO` (default: `tekocheng/telegram-artifact`): `news-feed.yml`, `config/news-feeds.json`, draft state `telegram-news-state`, serta Cloudflare Worker Cron (`17 */2 * * *`).
+  - `TELEGRAM_REPO` (default: `tekocheng/telegram-artifact`): `news-feed.yml`, `promote-kernelab.yml`, `config/news-feeds.json`, draft state `telegram-news-state`, serta Cloudflare Worker Cron (`17 */2 * * *`).
+  - **Promote Rilis KerneLab (`scripts/promote_kernelab.py` + `promote-kernelab.yml`)**: memverifikasi `SHA256SUMS.txt` rilis `tekocheng/kernelab` lalu meng-upload APK signed langsung ke `TELEGRAM_CHAT_ID` dengan caption minimalis tanpa emoji lewat tombol 1-tap `Promote to Public` di DM Admin atau perintah `/promoteapp [tag|latest] [dry] [note]`.
   - Perintah `/health` otomatis menggabungkan status workflow dari kedua repositori dalam satu tampilan ringkas.
 - **Mesin Berita Mandiri (`scripts/news_feed.py` + `scripts/news/*`)**:
   - Berjalan dengan Python stdlib murni (tanpa dependensi eksternal dan tanpa bergantung pada private core).

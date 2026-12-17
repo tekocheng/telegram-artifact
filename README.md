@@ -12,7 +12,8 @@ Separating Telegram operations and periodic news polling from `tekocheng/kernel-
 
 - **Dual-Repo Routing (`bot/src/core.js`)**:
   - `GH_REPO` (default: `tekocheng/kernel-builder`): all kernel build, preflight, release promotion, channel index, cleanup, and digest workflows (`build-*.yml`, `promote-release.yml`, `channel-manager.yml`, `weekly-digest.yml`, `check-updates.yml`, `auto-build.yml`, `clean-releases.yml`, `preflight.yml`, `state-backup.yml`).
-  - `TELEGRAM_REPO` (default: `tekocheng/telegram-artifact`): `news-feed.yml`, `config/news-feeds.json`, `telegram-news-state` hidden draft state, and Cloudflare Worker Cron (`17 */2 * * *`).
+  - `TELEGRAM_REPO` (default: `tekocheng/telegram-artifact`): `news-feed.yml`, `promote-kernelab.yml`, `config/news-feeds.json`, `telegram-news-state` hidden draft state, and Cloudflare Worker Cron (`17 */2 * * *`).
+  - **KerneLab App Promotion (`scripts/promote_kernelab.py` + `promote-kernelab.yml`)**: verifies `SHA256SUMS.txt` on published `tekocheng/kernelab` releases and uploads the signed APK directly to `TELEGRAM_CHAT_ID` with minimalist zero-emoji captions via 1-tap `Promote to Public` DM buttons or `/promoteapp [tag|latest] [dry] [note]`.
   - `/health` automatically fetches workflow runs from both repositories and displays one unified System Health summary.
 - **Self-Contained News Engine (`scripts/news_feed.py` + `scripts/news/*`)**:
   - Runs with pure Python stdlib (zero external packages, zero private-core dependency).

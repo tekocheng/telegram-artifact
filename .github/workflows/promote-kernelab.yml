@@ -1,0 +1,57 @@
+name: Promote KerneLab Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "KerneLab release tag to publish (e.g. v1.0.1, or 'latest')"
+        type: string
+        required: true
+        default: "latest"
+      note:
+        description: "Optional short release note shown in the public caption"
+        type: string
+        default: ""
+      dry_run:
+        description: "Verify SHA-256 and render caption without posting to Telegram"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote-kernelab-${{ inputs.tag || 'latest' }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Verify APK & Publish to Telegram Channel
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verify SHA-256 and publish KerneLab APK
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID || vars.TELEGRAM_ADMIN_CHAT_ID }}
+          TELEGRAM_TOPIC_ID: ${{ vars.TELEGRAM_TOPIC_ID || '' }}
+          KERNELAB_REPO: ${{ vars.KERNELAB_REPO || 'tekocheng/kernelab' }}
+          IN_TAG: ${{ inputs.tag }}
+          IN_NOTE: ${{ inputs.note }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(
+            "--tag=${IN_TAG}"
+            "--note=${IN_NOTE}"
+          )
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            args+=("--dry-run")
+          fi
+          python3 scripts/promote_kernelab.py "${args[@]}"

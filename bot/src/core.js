@@ -6,7 +6,7 @@ export const DEFAULT_REPO = "tekocheng/kernel-builder";
 
 export const DEFAULT_TELEGRAM_REPO = "tekocheng/telegram-artifact";
 
-export const TELEGRAM_REPO_WORKFLOWS = new Set(["news-feed.yml"]);
+export const TELEGRAM_REPO_WORKFLOWS = new Set(["news-feed.yml", "promote-kernelab.yml"]);
 
 export const DEFAULT_REF = "main";
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,9 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import promote_kernelab as pk  # noqa: E402
+import validate as validate_mod  # noqa: E402
+
+NODE = shutil.which("node")
 
 
 class TestPromoteKerneLabScript(unittest.TestCase):
@@ -174,9 +178,174 @@ class TestPromoteKerneLabScript(unittest.TestCase):
         self.assertEqual([c[0] for c in calls], ["sendDocument", "sendMessage"])
         self.assertTrue(calls[0][1].startswith("multipart/form-data; boundary="))
 
+    def test_promote_multi_target_and_topic_validation(self) -> None:
+        self.assertEqual(
+            pk.parse_validated_telegram_targets("-100111:10, -100222, -100111:10", "5"),
+            [("-100111", "10"), ("-100222", "5")],
+        )
+        with self.assertRaises(ValueError):
+            pk.parse_validated_telegram_targets("-100111", "notanumber")
+        with self.assertRaises(ValueError):
+            pk.parse_validated_telegram_targets("-100111:abc", "")
 
+        fake_apk = b"multi-target-signed-kernelab-apk"
+        good_sha = hashlib.sha256(fake_apk).hexdigest()
+        rel = {
+            "tag_name": "v1.2.0",
+            "draft": False,
+            "body": "### Changes\n  - Support multi-target promotion\n",
+            "assets": [
+                {"name": "KerneLab-v1.2.0-debug.apk", "browser_download_url": "https://example.invalid/debug.apk"},
+                {"name": "KerneLab-v1.2.0-signed-release.apk", "browser_download_url": "https://example.invalid/app.apk"},
+                {"name": "SHA256SUMS.txt", "browser_download_url": "https://example.invalid/SHA256SUMS.txt"},
+            ],
+        }
+
+        def fake_dl(url: str, dest: Path, token: str = "") -> None:
+            if url.endswith("SHA256SUMS.txt"):
+                dest.write_text(f"{good_sha}  KerneLab-v1.2.0-signed-release.apk\n", encoding="utf-8")
+            else:
+                dest.write_bytes(fake_apk)
+
+        doc_uploads: list[bytes] = []
+        admin_msgs: list[dict] = []
+        msg_seq = {"n": 100}
+
+        def fake_tg(bot_token: str, method: str, data: bytes, content_type: str, **kwargs):
+            msg_seq["n"] += 1
+            if method == "sendDocument":
+                doc_uploads.append(data)
+                return {
+                    "ok": True,
+                    "result": {
+                        "message_id": msg_seq["n"],
+                        "chat": {"id": -100111 if len(doc_uploads) == 1 else -100222},
+                    },
+                }
+            admin_msgs.append(json.loads(data.decode("utf-8")))
+            return {"ok": True, "result": {"message_id": msg_seq["n"]}}
+
+        with mock.patch.object(pk, "fetch_kernelab_release", return_value=rel), \
+             mock.patch.object(pk, "http_download_file", side_effect=fake_dl), \
+             mock.patch.object(pk, "telegram_post", side_effect=fake_tg):
+            res = pk.promote_kernelab_release(
+                app_repo="tekocheng/kernelab",
+                tag="v1.2.0",
+                bot_token="123456:secret",
+                public_chat_id="-100111:10, -100222",
+                topic_id="5",
+                admin_chat_id="999888:77, -100222:5",
+                dry_run=False,
+            )
+
+        self.assertEqual(res["apk_name"], "KerneLab-v1.2.0-signed-release.apk")
+        self.assertEqual(len(res["channel_posts"]), 2)
+        self.assertEqual(res["channel_posts"][0]["chat_id"], "-100111")
+        self.assertEqual(res["channel_posts"][0]["topic_id"], "10")
+        self.assertEqual(res["channel_posts"][1]["chat_id"], "-100222")
+        self.assertEqual(res["channel_posts"][1]["topic_id"], "5")
+        self.assertEqual(len(doc_uploads), 2)
+        self.assertIn(b'name="message_thread_id"\r\n\r\n10\r\n', doc_uploads[0])
+        self.assertIn(b'name="message_thread_id"\r\n\r\n5\r\n', doc_uploads[1])
+        # Duplicate admin target matching public target (-100222:5) is skipped; only 999888:77 gets admin DM.
+        self.assertEqual(len(admin_msgs), 1)
+        self.assertEqual(admin_msgs[0]["chat_id"], "999888")
+        self.assertEqual(admin_msgs[0]["message_thread_id"], 77)
+
+    def test_promote_idempotency_state_file_and_force_repost(self) -> None:
+        fake_apk = b"idempotent-signed-kernelab-apk"
+        good_sha = hashlib.sha256(fake_apk).hexdigest()
+        rel = {
+            "tag_name": "v1.3.0",
+            "draft": False,
+            "body": "### Changes\n  - Idempotent release test\n",
+            "assets": [
+                {"name": "KerneLab-v1.3.0.apk", "browser_download_url": "https://example.invalid/app.apk"},
+                {"name": "SHA256SUMS.txt", "browser_download_url": "https://example.invalid/SHA256SUMS.txt"},
+            ],
+        }
+
+        def fake_dl(url: str, dest: Path, token: str = "") -> None:
+            if url.endswith("SHA256SUMS.txt"):
+                dest.write_text(f"{good_sha}  KerneLab-v1.3.0.apk\n", encoding="utf-8")
+            else:
+                dest.write_bytes(fake_apk)
+
+        calls: list[str] = []
+
+        def fake_tg(bot_token: str, method: str, data: bytes, content_type: str, **kwargs):
+            calls.append(method)
+            return {
+                "ok": True,
+                "result": {"message_id": 500 + len(calls), "chat": {"id": -1001234567890, "username": "mychan"}},
+            }
+
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(pk, "fetch_kernelab_release", return_value=rel), \
+             mock.patch.object(pk, "http_download_file", side_effect=fake_dl), \
+             mock.patch.object(pk, "telegram_post", side_effect=fake_tg):
+            state_path = Path(td) / "promote-state.json"
+
+            # 1) First promotion uploads and records state.
+            r1 = pk.promote_kernelab_release(
+                app_repo="tekocheng/kernelab",
+                tag="v1.3.0",
+                bot_token="123456:secret",
+                public_chat_id="-1001234567890",
+                state_file=state_path,
+                dry_run=False,
+            )
+            self.assertFalse(r1["skipped_duplicate"])
+            self.assertEqual(r1["channel_message_id"], 501)
+            self.assertEqual(calls, ["sendDocument"])
+            self.assertTrue(state_path.is_file())
+
+            # 2) Second promotion with same (repo, tag, sha256) skips cleanly with zero Telegram calls.
+            r2 = pk.promote_kernelab_release(
+                app_repo="tekocheng/kernelab",
+                tag="v1.3.0",
+                bot_token="123456:secret",
+                public_chat_id="-1001234567890",
+                state_file=state_path,
+                dry_run=False,
+            )
+            self.assertTrue(r2["skipped_duplicate"])
+            self.assertEqual(r2["channel_message_id"], 501)
+            self.assertEqual(r2["channel_link"], "https://t.me/mychan/501")
+            self.assertEqual(calls, ["sendDocument"])
+
+            # 3) Explicit force=True overrides idempotency and re-uploads.
+            r3 = pk.promote_kernelab_release(
+                app_repo="tekocheng/kernelab",
+                tag="v1.3.0",
+                bot_token="123456:secret",
+                public_chat_id="-1001234567890",
+                state_file=state_path,
+                force=True,
+                dry_run=False,
+            )
+            self.assertFalse(r3["skipped_duplicate"])
+            self.assertEqual(r3["channel_message_id"], 502)
+            self.assertEqual(calls, ["sendDocument", "sendDocument"])
+
+    def test_select_apk_asset_fail_closed_and_filter(self) -> None:
+        ambiguous = [
+            {"name": "KerneLab-a.apk"},
+            {"name": "KerneLab-b.apk"},
+        ]
+        with self.assertRaisesRegex(RuntimeError, "Ambiguous"):
+            pk.select_apk_asset(ambiguous, repo="tekocheng/kernelab", tag="v1.0.0")
+        picked = pk.select_apk_asset(ambiguous, repo="tekocheng/kernelab", tag="v1.0.0", apk_filter="*-b.apk")
+        self.assertEqual(picked["name"], "KerneLab-b.apk")
+
+
+@unittest.skipUnless(NODE, "node is required to test bot/worker.js")
 class TestWorkerKerneLabPromote(unittest.TestCase):
     def test_worker_klpromote_callback_and_promoteapp_command(self) -> None:
+        wf_txt = (ROOT / ".github" / "workflows" / "promote-kernelab.yml").read_text(encoding="utf-8")
+        declared_inputs = set(validate_mod.section_inputs(wf_txt, "workflow_dispatch", "promote-kernelab.yml"))
+        self.assertTrue({"tag", "note", "dry_run"}.issubset(declared_inputs))
+
         worker_url = (ROOT / "bot" / "worker.js").resolve().as_uri()
         js = f"""
 import worker, {{
@@ -289,8 +458,9 @@ if (!cmdDisp || cmdDisp.body.inputs.tag !== "v1.0.1" || cmdDisp.body.inputs.dry_
 
 console.log("WORKER_KLPROMOTE_OK");
 """
+        assert NODE is not None
         proc = subprocess.run(
-            ["node", "--input-type=module", "-e", js],
+            [NODE, "--input-type=module", "-e", js],
             cwd=str(ROOT),
             capture_output=True,
             text=True,

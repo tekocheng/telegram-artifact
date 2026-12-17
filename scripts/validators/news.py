@@ -7,6 +7,13 @@ from pathlib import Path
 
 from validators.common import DEFAULT_ROOT, ValidationError, read_json, require
 
+try:
+    from news.common import ADMIN_BUILD_ACTION_BUTTONS
+except ImportError:  # package import (scripts.validators.*)
+    from ..news.common import ADMIN_BUILD_ACTION_BUTTONS
+
+VALID_FORMAT_STYLES = frozenset({"kernel_org"})
+
 
 def validate_news_feeds(news_feeds_path: Path | None = None, *, root: Path | None = None) -> None:
     """Validate config/news-feeds.json and .github/workflows/news-feed.yml when present."""
@@ -126,12 +133,27 @@ def validate_news_feeds(news_feeds_path: Path | None = None, *, root: Path | Non
                 f"config/news-feeds.json feed '{fid}' requires valid http(s) 'url'",
             )
 
-        for bool_field in ("directory", "respect_quiet_hours", "group_commits", "include_highlights", "link_preview_only"):
+        for bool_field in (
+            "directory",
+            "respect_quiet_hours",
+            "group_commits",
+            "include_highlights",
+            "link_preview_only",
+            "include_prerelease",
+            "highlight_apk",
+        ):
             if bool_field in entry:
                 require(
                     isinstance(entry[bool_field], bool),
                     f"config/news-feeds.json feed '{fid}' {bool_field} must be boolean",
                 )
+
+        if "format_style" in entry:
+            fstyle = entry["format_style"]
+            require(
+                isinstance(fstyle, str) and fstyle in VALID_FORMAT_STYLES,
+                f"config/news-feeds.json feed '{fid}' has unsupported format_style {fstyle!r}",
+            )
 
         if "topic_id" in entry:
             topic_id = entry["topic_id"]
@@ -196,15 +218,7 @@ def validate_news_feeds(news_feeds_path: Path | None = None, *, root: Path | Non
 
         if "admin_build_actions" in entry:
             acts = entry["admin_build_actions"]
-            allowed_acts = {
-                "build-aospa",
-                "build-aospa-lkm",
-                "build-evox",
-                "preflight-aospa",
-                "preflight-evox",
-                "preflight-pixelos",
-                "check-updates",
-            }
+            allowed_acts = set(ADMIN_BUILD_ACTION_BUTTONS.keys())
             require(
                 isinstance(acts, list) and all(isinstance(a, str) and a in allowed_acts for a in acts),
                 f"config/news-feeds.json feed '{fid}' admin_build_actions contains unsupported action",

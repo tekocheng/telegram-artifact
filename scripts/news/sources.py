@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import html
 import json
@@ -19,6 +20,7 @@ except ImportError:  # package import (scripts.news.*)
 from .common import (
     DEFAULT_USER_AGENT,
     IMAGE_EXT_RE,
+    MAX_SEEN_IDS,
     MONTH_NAMES,
     NewsPost,
     RSS_USER_AGENT,
@@ -41,6 +43,8 @@ from .common import (
     utc_now_iso,
     utf16_len,
 )
+
+_EPOCH_UTC = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
 
 
 def _extract_release_highlights(body: str, *, max_lines: int = 6, self_repo: str = "") -> list[str]:
@@ -259,10 +263,14 @@ def fetch_github_release_posts(
     excl_re = re.compile(excl_re_str) if excl_re_str else None
     incl_re = re.compile(incl_re_str) if incl_re_str else None
 
+    releases = [rel for rel in payload if isinstance(rel, dict)]
+    releases.sort(
+        key=lambda r: parse_datetime_any(r.get("published_at") or r.get("created_at")) or _EPOCH_UTC,
+        reverse=True,
+    )
+
     posts: list[NewsPost] = []
-    for rel in payload:
-        if not isinstance(rel, dict):
-            continue
+    for rel in releases:
         if rel.get("draft"):
             continue
         if rel.get("prerelease") and not include_pre:
@@ -327,7 +335,7 @@ def _parse_rss_entries(raw_xml: bytes) -> list[dict[str, Any]]:
             lname = _xml_local(child.tag)
             text = (child.text or "").strip()
             if lname == "title" and not title:
-                title = text
+                title = "".join(child.itertext()).strip()
             elif lname == "guid" and not guid:
                 guid = text
             elif lname == "id" and not guid:
@@ -363,7 +371,7 @@ def _parse_rss_entries(raw_xml: bytes) -> list[dict[str, Any]]:
                     image_url = href
             elif lname == "thumbnail":
                 href = safe_url(child.attrib.get("url"))
-                if href and not image_url:
+                if href and not image_url and IMAGE_EXT_RE.search(href):
                     image_url = href
 
         raw_body = content_raw or desc_raw
@@ -501,8 +509,8 @@ def fetch_rss_posts(
         raw_bytes = gh_http.http_get_bytes(url, headers=req_headers, timeout=25, retries=3, user_agent=RSS_USER_AGENT)
 
     entries = _parse_rss_entries(raw_bytes)
-    include_kws = [str(k).strip().lower() for k in (feed.get("include_keywords") or []) if str(k).strip()]
-    exclude_kws = [str(k).strip().lower() for k in (feed.get("exclude_keywords") or []) if str(k).strip()]
+    include_kws = [str(k).lower() for k in (feed.get("include_keywords") or []) if bool(str(k).strip())]
+    exclude_kws = [str(k).lower() for k in (feed.get("exclude_keywords") or []) if bool(str(k).strip())]
 
     posts: list[NewsPost] = []
     for entry in entries:
@@ -520,7 +528,7 @@ def fetch_rss_posts(
         post = format_rss_post(feed, entry, self_repo=self_repo)
         if post is not None:
             posts.append(post)
-    return posts
+    return posts[:MAX_SEEN_IDS]
 
 
 def _matches_actions_filters(run: dict[str, Any], feed: dict[str, Any]) -> bool:
@@ -640,10 +648,16 @@ def fetch_github_actions_posts(
     if not isinstance(raw_runs, list):
         raise ValueError(f"Unexpected GitHub Actions payload for {repo}")
 
+    runs = [r for r in raw_runs if isinstance(r, dict)]
+    runs.sort(
+        key=lambda r: parse_datetime_any(r.get("updated_at") or r.get("created_at")) or _EPOCH_UTC,
+        reverse=True,
+    )
+
     posts: list[NewsPost] = []
     art_fetches = 0
-    for run in raw_runs:
-        if not isinstance(run, dict) or not _matches_actions_filters(run, feed):
+    for run in runs:
+        if not _matches_actions_filters(run, feed):
             continue
         run_id = run.get("id")
         if not isinstance(run_id, int):

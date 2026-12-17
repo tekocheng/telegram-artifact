@@ -22,7 +22,9 @@ import {
   isAllowedUser,
   repoFromEnv,
   telegramRepoFromEnv,
+  telegramRefFromEnv,
   workflowTargetRepo,
+  sanitizeError,
   tgApi,
   isProtectedInternalTag,
 } from "./src/core.js";
@@ -1620,6 +1622,7 @@ export {
   isAllowedUser,
   repoFromEnv,
   telegramRepoFromEnv,
+  telegramRefFromEnv,
   workflowTargetRepo,
   tgApi,
   isProtectedInternalTag,
@@ -1711,7 +1714,7 @@ export default {
     if (request.method !== "POST") {
       return new Response("Method Not Allowed", { status: 405 });
     }
-    if (!verifyWebhookSecret(request, env)) {
+    if (!(await verifyWebhookSecret(request, env))) {
       return new Response("Unauthorized", { status: 401 });
     }
 
@@ -1729,7 +1732,7 @@ export default {
         await handleCallback(update.callback_query, env);
       }
     } catch (err) {
-      console.error("Worker error:", err && err.message ? err.message : String(err));
+      console.error("Worker error:", sanitizeError(err, env));
     }
 
     return new Response("ok", { status: 200 });
@@ -1737,7 +1740,7 @@ export default {
 
   async scheduled(event, env, ctx) {
     const task = handleScheduledCron(event, env).catch((err) => {
-      console.error("Scheduled cron error:", err && err.message ? err.message : String(err));
+      console.error("Scheduled cron error:", sanitizeError(err, env));
     });
     if (ctx && typeof ctx.waitUntil === "function") {
       ctx.waitUntil(task);

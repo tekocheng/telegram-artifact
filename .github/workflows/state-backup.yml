@@ -1,0 +1,184 @@
+name: Telegram State Backup & Restore
+
+# Weekly off-peak backup (and 1-click disaster recovery) for the internal hidden
+# draft release state (telegram-news-state) and config/news-feeds.json.
+
+on:
+  schedule:
+    - cron: "23 2 * * 0"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "State operation to run"
+        type: choice
+        required: true
+        default: backup
+        options:
+          - backup
+          - restore
+      backup_run_id:
+        description: "Source workflow run ID holding tg-news-state-backup (required for action=restore)"
+        type: string
+        required: false
+        default: ""
+      scope:
+        description: "Which state scope to restore"
+        type: choice
+        required: false
+        default: all
+        options:
+          - all
+          - news
+      dry_run:
+        description: "Validate and preview restore without modifying GitHub draft releases"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: telegram-news-feed
+  cancel-in-progress: false
+
+jobs:
+  state-op:
+    name: Telegram State ${{ inputs.action || 'backup' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Export telegram-news-state and config/news-feeds.json
+        if: ${{ github.event_name == 'schedule' || inputs.action == 'backup' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PATH: ${{ runner.temp }}/tg-news-state-backup.json
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from news.common import STATE_RELEASE_TAG, utc_now_iso
+          from news.state import GitHubReleaseStateStore, normalize_state
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          out_path = Path(os.environ["BUNDLE_PATH"])
+          cfg_path = Path("config/news-feeds.json")
+
+          store = GitHubReleaseStateStore(repo, token)
+          state = normalize_state(store.load())
+          state_canonical = json.dumps(state, separators=(",", ":"), sort_keys=True)
+          state_sha256 = hashlib.sha256(state_canonical.encode("utf-8")).hexdigest()
+
+          cfg_bytes = cfg_path.read_bytes()
+          cfg_sha256 = hashlib.sha256(cfg_bytes).hexdigest()
+
+          bundle = {
+              "v": 1,
+              "exported_at": utc_now_iso(),
+              "repo": repo,
+              "state_tag": STATE_RELEASE_TAG,
+              "state": state,
+              "state_sha256": state_sha256,
+              "configs": {
+                  "config/news-feeds.json": {
+                      "sha256": cfg_sha256,
+                      "content": cfg_bytes.decode("utf-8"),
+                  }
+              },
+          }
+          out_path.write_text(json.dumps(bundle, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          if summary_path:
+              with Path(summary_path).open("a", encoding="utf-8") as fh:
+                  fh.write("### Telegram State Backup\n\n")
+                  fh.write(f"- **Repository**: `{repo}`\n")
+                  fh.write(f"- **State Tag**: `{STATE_RELEASE_TAG}` ({len(state.get('feeds', {}))} feeds)\n")
+                  fh.write(f"- **State SHA-256**: `{state_sha256}`\n")
+                  fh.write(f"- **news-feeds.json SHA-256**: `{cfg_sha256}`\n")
+          print(f"Exported {STATE_RELEASE_TAG} ({len(state.get('feeds', {}))} feeds) and config/news-feeds.json")
+          PY
+
+      - name: Upload state backup artifact
+        if: ${{ github.event_name == 'schedule' || inputs.action == 'backup' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: tg-news-state-backup
+          path: ${{ runner.temp }}/tg-news-state-backup.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Restore telegram-news-state from backup run
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'restore' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.backup_run_id }}
+          SCOPE: ${{ inputs.scope || 'all' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${RUN_ID}" =~ ^[0-9]+$ ]]; then
+            echo "::error::backup_run_id must be a numeric workflow run ID containing tg-news-state-backup." >&2
+            exit 1
+          fi
+          dl_dir="${RUNNER_TEMP}/tg-restore"
+          rm -rf "${dl_dir}"
+          mkdir -p "${dl_dir}"
+          gh run download "${RUN_ID}" --repo "${GITHUB_REPOSITORY}" --name tg-news-state-backup --dir "${dl_dir}"
+          bundle="${dl_dir}/tg-news-state-backup.json"
+          if [[ ! -f "${bundle}" ]]; then
+            echo "::error::tg-news-state-backup.json missing in run #${RUN_ID}." >&2
+            exit 1
+          fi
+          BUNDLE_PATH="${bundle}" python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from news.common import STATE_RELEASE_TAG
+          from news.state import GitHubReleaseStateStore, normalize_state
+
+          bundle = json.loads(Path(os.environ["BUNDLE_PATH"]).read_text(encoding="utf-8"))
+          if not isinstance(bundle, dict) or not isinstance(bundle.get("state"), dict):
+              raise SystemExit("Invalid state backup bundle format.")
+
+          state = normalize_state(bundle["state"])
+          expected_sha = str(bundle.get("state_sha256") or "").strip().lower()
+          canonical = json.dumps(state, separators=(",", ":"), sort_keys=True)
+          actual_sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+          if expected_sha and actual_sha != expected_sha:
+              raise SystemExit(f"SHA-256 mismatch for {STATE_RELEASE_TAG}: expected {expected_sha}, got {actual_sha}")
+
+          dry_run = os.environ.get("DRY_RUN", "false").lower() == "true"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          if dry_run:
+              print(f"DRY RUN: verified {STATE_RELEASE_TAG} ({len(state.get('feeds', {}))} feeds, sha256={actual_sha})")
+          else:
+              GitHubReleaseStateStore(repo, token).save(state)
+              print(f"Restored {STATE_RELEASE_TAG} ({len(state.get('feeds', {}))} feeds, sha256={actual_sha})")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          if summary_path:
+              with Path(summary_path).open("a", encoding="utf-8") as fh:
+                  mode = "Dry-Run Preview" if dry_run else "Restored"
+                  fh.write(f"### Telegram State Restore ({mode})\n\n")
+                  fh.write(f"- **State Tag**: `{STATE_RELEASE_TAG}` ({len(state.get('feeds', {}))} feeds)\n")
+                  fh.write(f"- **Verified SHA-256**: `{actual_sha}`\n")
+          PY

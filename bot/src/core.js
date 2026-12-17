@@ -22,19 +22,43 @@ export const PUBLIC_GITHUB_URL_RE = /https?:\/\/[^\s<>"']*?(?:github\.com|github
 
 export const EMOJI_STRIP_RE = /[\u{1F000}-\u{1FAFF}\u2139\u2300-\u23FF\u2600-\u27BF\u2B00-\u2BFF\uFE0F]/gu;
 
-export function timingSafeEqual(a, b) {
+export async function timingSafeEqual(a, b) {
   const sa = String(a || "");
   const sb = String(b || "");
-  if (!sa || sa.length !== sb.length) return false;
-  let diff = 0;
-  for (let i = 0; i < sa.length; i++) {
-    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  const enc = new TextEncoder();
+  const bytesA = enc.encode(sa);
+  const bytesB = enc.encode(sb);
+  const nonEmpty = sa.length > 0 && sb.length > 0;
+
+  if (globalThis.crypto && globalThis.crypto.subtle && typeof globalThis.crypto.subtle.digest === "function") {
+    const [digA, digB] = await Promise.all([
+      globalThis.crypto.subtle.digest("SHA-256", bytesA),
+      globalThis.crypto.subtle.digest("SHA-256", bytesB),
+    ]);
+    if (typeof globalThis.crypto.subtle.timingSafeEqual === "function") {
+      return Boolean(globalThis.crypto.subtle.timingSafeEqual(digA, digB)) && nonEmpty;
+    }
+    const uA = new Uint8Array(digA);
+    const uB = new Uint8Array(digB);
+    let diff = 0;
+    for (let i = 0; i < uA.length; i += 1) {
+      diff |= uA[i] ^ uB[i];
+    }
+    return diff === 0 && nonEmpty;
   }
-  return diff === 0;
+
+  const maxLen = Math.max(bytesA.length, bytesB.length, 32);
+  let diff = bytesA.length ^ bytesB.length;
+  for (let i = 0; i < maxLen; i += 1) {
+    const ba = i < bytesA.length ? bytesA[i] : 0;
+    const bb = i < bytesB.length ? bytesB[i] : 0;
+    diff |= ba ^ bb;
+  }
+  return diff === 0 && nonEmpty;
 }
 
-export function verifyWebhookSecret(request, env) {
-  const expected = String(env.TELEGRAM_WEBHOOK_SECRET || "").trim();
+export async function verifyWebhookSecret(request, env) {
+  const expected = String((env && env.TELEGRAM_WEBHOOK_SECRET) || "").trim();
   if (!expected) return false;
   const provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
   return timingSafeEqual(provided, expected);
@@ -103,7 +127,11 @@ export function sanitizeError(err, env) {
 }
 
 export function refFromEnv(env) {
-  return String(env.GH_REF || DEFAULT_REF).trim() || DEFAULT_REF;
+  return String((env && env.GH_REF) || DEFAULT_REF).trim() || DEFAULT_REF;
+}
+
+export function telegramRefFromEnv(env) {
+  return String((env && env.TELEGRAM_REF) || DEFAULT_REF).trim() || DEFAULT_REF;
 }
 
 export async function ghFetch(env, path, init = {}) {
@@ -141,18 +169,25 @@ export async function fetchGitHubPublicFallback(env, path) {
 }
 
 export async function dispatchWorkflow(env, payload) {
-  const repo = workflowTargetRepo(env, payload && payload.workflow, payload && payload.repo);
-  const ref = refFromEnv(env);
+  const workflow = String((payload && payload.workflow) || "").trim();
+  const explicitRepo = String((payload && payload.repo) || "").trim();
+  const repo = workflowTargetRepo(env, workflow, explicitRepo);
+  const tgRepo = telegramRepoFromEnv(env);
+  const ghRepo = repoFromEnv(env);
+  const isTelegramTarget =
+    TELEGRAM_REPO_WORKFLOWS.has(workflow) ||
+    (repo === tgRepo && (tgRepo !== ghRepo || explicitRepo === tgRepo));
+  const ref = isTelegramTarget ? telegramRefFromEnv(env) : refFromEnv(env);
   const res = await ghFetch(
     env,
-    `/repos/${repo}/actions/workflows/${encodeURIComponent(payload.workflow)}/dispatches`,
+    `/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
     {
       method: "POST",
       body: JSON.stringify({ ref, inputs: payload.inputs }),
     }
   );
   if (res.status === 204 || res.ok) {
-    return { ok: true, actionsUrl: `https://github.com/${repo}/actions/workflows/${payload.workflow}` };
+    return { ok: true, actionsUrl: `https://github.com/${repo}/actions/workflows/${workflow}` };
   }
   let detail = `HTTP ${res.status}`;
   try {

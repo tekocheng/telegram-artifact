@@ -4,6 +4,7 @@ import datetime as dt
 import html
 import json
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -113,12 +114,30 @@ def strip_emojis(text: str) -> str:
     return "\n".join(cleaned_lines).strip()
 
 
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def safe_url(url: Any) -> str:
-    """Return an HTTP(S) URL only when it has no spaces, quotes, or angle brackets."""
-    clean = str(url or "").strip()
-    if re.fullmatch(r"https?://[^\s<>\"']+", clean):
-        return clean
-    return ""
+    """Return a validated public HTTP(S) URL without control chars, userinfo, or local hosts."""
+    raw = str(url or "")
+    if _CONTROL_CHAR_RE.search(raw):
+        return ""
+    clean = raw.strip(" ")
+    if not clean or not re.fullmatch(r"https?://[^\s<>\"']+", clean, re.I):
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(clean)
+        _ = parsed.port
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return ""
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return ""
+    hostname = parsed.hostname or ""
+    if not hostname or gh_http.is_private_or_local_host(hostname):
+        return ""
+    return clean
 
 
 def _self_repo_url_patterns(self_repo: str) -> list[re.Pattern[str]]:
@@ -338,13 +357,16 @@ def _xml_local(tag: str) -> str:
 
 
 def _strip_html(raw_html: str) -> str:
-    unescaped = html.unescape(str(raw_html or ""))
-    no_scripts = re.sub(r"(?is)<(?:script|style)[^>]*>.*?</(?:script|style)>", " ", unescaped)
+    raw = str(raw_html or "")
+    no_scripts = re.sub(r"(?is)<(?:script|style)[^>]*>.*?</(?:script|style)>", " ", raw)
     no_tags = re.sub(r"<[^>]+>", " ", no_scripts)
     return re.sub(r"\s+", " ", html.unescape(no_tags)).strip()
 
 
 def _extract_img_from_html(raw_html: str) -> str:
     unescaped = html.unescape(str(raw_html or ""))
-    m = re.search(r"""<img[^>]+src=["']([^"']+)["']""", unescaped, re.I)
-    return safe_url(m.group(1)) if m else ""
+    for m in re.finditer(r"""<img\b[^>]*?\s+src=["']([^"']+)["']""", unescaped, re.I):
+        url = safe_url(m.group(1))
+        if url and IMAGE_EXT_RE.search(url):
+            return url
+    return ""

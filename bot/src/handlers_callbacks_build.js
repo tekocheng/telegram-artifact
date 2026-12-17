@@ -617,7 +617,12 @@ export function createBuildCallbackHandler(deps) {
         await tgApi(env, "answerCallbackQuery", { callback_query_id: cb.id, text: `Pre-Flight started (${srcKey})` });
         return true;
       }
-      return false;
+      await tgApi(env, "answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text: "Unknown changelog action.",
+        show_alert: false,
+      });
+      return true;
     }
 
     const decoded = decodeState(data);

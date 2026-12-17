@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKER = ROOT / "bot" / "worker.js"
+NODE = shutil.which("node")
 
 
 def _resolve_builder_root() -> Path | None:
@@ -19,9 +21,10 @@ def _resolve_builder_root() -> Path | None:
         return None
     if env_dir:
         cand = Path(env_dir).resolve()
-        if (cand / "docs" / "app.js").is_file():
-            return cand
-        return None
+        expected = cand / "docs" / "app.js"
+        if not expected.is_file():
+            raise RuntimeError(f"BUILDER_ROOT={env_dir!r} is invalid: missing {expected}")
+        return cand
     sibling = ROOT.parent / "kernel-builder"
     if (sibling / "docs" / "app.js").is_file():
         return sibling
@@ -36,8 +39,9 @@ EMOJI_RE = re.compile(r"[\U0001F000-\U0001FAFF\u2139\u2300-\u23FF\u2600-\u27BF\u
 
 
 def run_node(code: str) -> dict:
+    assert NODE is not None
     proc = subprocess.run(
-        ["node", "--input-type=module", "-e", code],
+        [NODE, "--input-type=module", "-e", code],
         capture_output=True,
         text=True,
         check=False,
@@ -47,6 +51,7 @@ def run_node(code: str) -> dict:
     return json.loads(proc.stdout)
 
 
+@unittest.skipUnless(NODE, "node is required to test bot/worker.js")
 class DraftsChangelogVerifyTests(unittest.TestCase):
     def test_upstream_risk_prefixes_match_python_module_verbatim(self) -> None:
         out = run_node(

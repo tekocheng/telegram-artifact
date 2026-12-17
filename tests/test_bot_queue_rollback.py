@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+NODE = shutil.which("node")
 
 
+@unittest.skipUnless(NODE, "node is required to test bot/worker.js")
 class TestBotQueueRollback(unittest.TestCase):
     def test_queue_dedup_and_summary(self) -> None:
         script = """
@@ -48,7 +51,8 @@ for (const btn of flatButtons) {
 }
 console.log('QUEUE_OK');
 """
-        res = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, check=False)
+        assert NODE is not None
+        res = subprocess.run([NODE, "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("QUEUE_OK", res.stdout)
 
@@ -186,7 +190,8 @@ if (!reproCall || reproCall.body.inputs.release_tag !== 'evo-marble-r42') {
 
 console.log('ROLLBACK_OK');
 """
-        res = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, check=False)
+        assert NODE is not None
+        res = subprocess.run([NODE, "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("ROLLBACK_OK", res.stdout)
 

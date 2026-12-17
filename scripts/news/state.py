@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import json
+import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
+
+try:
+    import gh_http
+except ImportError:  # package import (scripts.news.*)
+    from .. import gh_http
 
 from .common import (
     DEFAULT_USER_AGENT,
@@ -17,6 +24,11 @@ from .common import (
     STATE_SCHEMA_VERSION,
     utc_now_iso,
 )
+
+MAX_STATE_ID_LEN = 256
+MAX_STATE_TITLE_LEN = 256
+MAX_STATE_ERROR_LEN = 240
+MAX_STATE_BODY_CHARS = 125_000
 
 
 def make_empty_state() -> dict[str, Any]:
@@ -30,12 +42,18 @@ def make_empty_state() -> dict[str, Any]:
     }
 
 
-def normalize_state(raw: Any) -> dict[str, Any]:
-    """Normalize loaded state JSON into a predictable schema."""
+def normalize_state(raw: Any, *, active_feed_ids: Iterable[str] | None = None) -> dict[str, Any]:
+    """Normalize loaded state JSON into a predictable schema with bounded string sizes."""
     base = make_empty_state()
     if not isinstance(raw, dict):
         return base
-    base["updated_at"] = str(raw.get("updated_at") or "")
+    base["updated_at"] = str(raw.get("updated_at") or "")[:64]
+
+    active_set: set[str] | None = None
+    active_lower: set[str] | None = None
+    if active_feed_ids is not None:
+        active_set = {str(x or "").strip() for x in active_feed_ids if str(x or "").strip()}
+        active_lower = {x.lower() for x in active_set}
 
     raw_feeds = raw.get("feeds")
     if isinstance(raw_feeds, dict):
@@ -44,22 +62,24 @@ def normalize_state(raw: Any) -> dict[str, Any]:
             clean_fid = str(fid or "").strip()
             if not clean_fid or not isinstance(entry, dict):
                 continue
+            if active_set is not None and clean_fid not in active_set:
+                continue
             raw_seen = entry.get("seen_ids")
             seen_list: list[str] = []
             seen_set: set[str] = set()
             if isinstance(raw_seen, list):
                 for item in raw_seen:
-                    s = str(item or "").strip()
+                    s = str(item or "").strip()[:MAX_STATE_ID_LEN]
                     if s and s not in seen_set:
                         seen_set.add(s)
                         seen_list.append(s)
             cleaned_feeds[clean_fid] = {
                 "seen_ids": seen_list[:MAX_SEEN_IDS],
-                "last_id": str(entry.get("last_id") or ""),
-                "last_title": str(entry.get("last_title") or ""),
-                "last_posted_at": str(entry.get("last_posted_at") or ""),
-                "last_checked_at": str(entry.get("last_checked_at") or ""),
-                "last_error": str(entry.get("last_error") or ""),
+                "last_id": str(entry.get("last_id") or "").strip()[:MAX_STATE_ID_LEN],
+                "last_title": str(entry.get("last_title") or "")[:MAX_STATE_TITLE_LEN],
+                "last_posted_at": str(entry.get("last_posted_at") or "")[:64],
+                "last_checked_at": str(entry.get("last_checked_at") or "")[:64],
+                "last_error": str(entry.get("last_error") or "")[:MAX_STATE_ERROR_LEN],
                 "consecutive_errors": (
                     int(entry["consecutive_errors"])
                     if isinstance(entry.get("consecutive_errors"), int)
@@ -75,6 +95,8 @@ def normalize_state(raw: Any) -> dict[str, Any]:
     raw_muted = raw.get("muted_feeds")
     if isinstance(raw_muted, list):
         muted_set = {str(x or "").strip().lower() for x in raw_muted if str(x or "").strip()}
+        if active_lower is not None:
+            muted_set &= active_lower
         base["muted_feeds"] = sorted(muted_set)
 
     raw_dir_items = raw.get("directory_items")
@@ -84,13 +106,15 @@ def normalize_state(raw: Any) -> dict[str, Any]:
             clean_fid = str(fid or "").strip()
             if not clean_fid or not isinstance(entry, dict):
                 continue
+            if active_set is not None and clean_fid not in active_set:
+                continue
             cleaned_dir[clean_fid] = {
-                "title": str(entry.get("title") or clean_fid),
-                "version": str(entry.get("version") or ""),
-                "release_url": str(entry.get("release_url") or ""),
-                "download_label": str(entry.get("download_label") or ""),
-                "download_url": str(entry.get("download_url") or ""),
-                "date": str(entry.get("date") or ""),
+                "title": str(entry.get("title") or clean_fid)[:MAX_STATE_TITLE_LEN],
+                "version": str(entry.get("version") or "")[:MAX_STATE_TITLE_LEN],
+                "release_url": str(entry.get("release_url") or "")[:1024],
+                "download_label": str(entry.get("download_label") or "")[:MAX_STATE_TITLE_LEN],
+                "download_url": str(entry.get("download_url") or "")[:1024],
+                "date": str(entry.get("date") or "")[:64],
             }
         base["directory_items"] = cleaned_dir
 
@@ -105,8 +129,8 @@ def normalize_state(raw: Any) -> dict[str, Any]:
             if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
                 cleaned_msgs[clean_key] = {
                     "message_id": mid,
-                    "hash": str(entry.get("hash") or ""),
-                    "updated_at": str(entry.get("updated_at") or ""),
+                    "hash": str(entry.get("hash") or "")[:64],
+                    "updated_at": str(entry.get("updated_at") or "")[:64],
                 }
         base["directory_messages"] = cleaned_msgs
 
@@ -121,22 +145,32 @@ def parse_state_body(body: str) -> dict[str, Any]:
     match = STATE_MARKER_RE.search(raw)
     candidate = match.group(1) if match else raw
     try:
-        return normalize_state(json.loads(candidate))
-    except json.JSONDecodeError:
-        return make_empty_state()
+        parsed = json.loads(candidate)
+    except json.JSONDecodeError as exc:
+        print(f"::warning::Corrupt non-empty telegram-news-state body: {exc}", file=sys.stderr)
+        raise ValueError(f"Corrupt telegram-news-state body: {exc}") from exc
+    if not isinstance(parsed, dict):
+        print("::warning::Corrupt non-empty telegram-news-state body: root is not a JSON object", file=sys.stderr)
+        raise ValueError("Corrupt telegram-news-state body: expected JSON object")
+    return normalize_state(parsed)
 
 
-def render_state_body(state: dict[str, Any]) -> str:
+def render_state_body(state: dict[str, Any], *, active_feed_ids: Iterable[str] | None = None) -> str:
     """Serialize state JSON safely inside a hidden HTML comment."""
-    norm = normalize_state(state)
+    norm = normalize_state(state, active_feed_ids=active_feed_ids)
     payload = json.dumps(norm, separators=(",", ":"), sort_keys=True)
     # Prevent '--' from prematurely terminating an HTML comment.
     payload = payload.replace("--", "\\u002d\\u002d")
-    return (
+    body = (
         "Internal state store for kernel-builder automated Telegram News Feed.\n"
         "Do not edit manually; managed by scripts/news_feed.py.\n\n"
         f"<!-- telegram-news-state:{payload} -->\n"
     )
+    if len(body) > MAX_STATE_BODY_CHARS:
+        raise ValueError(
+            f"Serialized telegram-news-state body ({len(body)} chars) exceeds GitHub's {MAX_STATE_BODY_CHARS}-char limit"
+        )
+    return body
 
 
 class StateStore:
@@ -156,13 +190,19 @@ class FileStateStore(StateStore):
     def load(self) -> dict[str, Any]:
         if not self.path.is_file():
             return make_empty_state()
-        try:
-            raw = self.path.read_text(encoding="utf-8")
-            if STATE_MARKER_RE.search(raw):
-                return parse_state_body(raw)
-            return normalize_state(json.loads(raw))
-        except (OSError, json.JSONDecodeError):
+        raw = self.path.read_text(encoding="utf-8")
+        if not raw.strip():
             return make_empty_state()
+        if STATE_MARKER_RE.search(raw):
+            return parse_state_body(raw)
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            print(f"::warning::Corrupt local news state file {self.path}: {exc}", file=sys.stderr)
+            raise ValueError(f"Corrupt local news state file {self.path}: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(f"Corrupt local news state file {self.path}: expected JSON object")
+        return normalize_state(parsed)
 
     def save(self, state: dict[str, Any]) -> None:
         norm = normalize_state(state)
@@ -186,6 +226,8 @@ class GitHubReleaseStateStore(StateStore):
         *,
         method: str = "GET",
         payload: dict[str, Any] | None = None,
+        retries: int = 3,
+        backoff: float = 1.5,
     ) -> Any:
         url = f"{self.api_base}{path}"
         headers = {
@@ -199,10 +241,23 @@ class GitHubReleaseStateStore(StateStore):
         if payload is not None:
             headers["Content-Type"] = "application/json"
             data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(url, data=data, method=method, headers=headers)
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            return json.loads(raw) if raw.strip() else {}
+        attempts = max(1, int(retries))
+        last_err: Exception | None = None
+        for attempt in range(1, attempts + 1):
+            req = urllib.request.Request(url, data=data, method=method, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=25) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    return json.loads(raw) if raw.strip() else {}
+            except Exception as exc:  # noqa: BLE001 - narrowed via gh_http._is_retryable_error
+                if not gh_http._is_retryable_error(exc) or attempt >= attempts:
+                    raise
+                last_err = exc
+                delay = gh_http._retry_delay(attempt, backoff, exc)
+                if delay > 0:
+                    time.sleep(delay)
+        assert last_err is not None
+        raise last_err
 
     def _find_state_release(self) -> dict[str, Any] | None:
         for page in range(1, 6):
@@ -262,7 +317,7 @@ def _merge_seen_ids(existing: list[str], additions: list[str]) -> list[str]:
     seen: set[str] = set()
     # Keep newest additions at front, preserve older history up to MAX_SEEN_IDS.
     for item_id in [*additions, *existing]:
-        s = str(item_id or "").strip()
+        s = str(item_id or "").strip()[:MAX_STATE_ID_LEN]
         if s and s not in seen:
             seen.add(s)
             merged.append(s)
@@ -283,9 +338,17 @@ def _update_directory_item_from_fetched(state: dict[str, Any], feed: dict[str, A
     return True
 
 
-def _select_unseen_posts(ftype: str, fetched: list[NewsPost], seen_set: set[str]) -> list[NewsPost]:
-    """Select newly arrived unseen items without backfilling older releases below an already-seen item."""
-    if ftype in {"github_release", "github_actions", "gitlab_commits", "github_commits", "asb"}:
+def _select_unseen_posts(
+    ftype: str,
+    fetched: list[NewsPost],
+    seen_set: set[str],
+    *,
+    format_style: str = "",
+) -> list[NewsPost]:
+    """Select newly arrived unseen items without backfilling older items below an already-seen item."""
+    if ftype == "rss" and str(format_style or "").strip().lower() == "kernel_org":
+        return [p for p in fetched if p.item_id not in seen_set]
+    if ftype in {"github_release", "github_actions", "gitlab_commits", "github_commits", "asb", "rss"}:
         newer: list[NewsPost] = []
         for post in fetched:
             if post.item_id in seen_set:

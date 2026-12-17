@@ -265,7 +265,7 @@ export const OPS_ACTIONS = [
     inputs: {
       action: "backup",
       backup_run_id: "",
-      scope: "all",
+      scope: "channel",
       dry_run: "false",
     },
   },
@@ -355,6 +355,15 @@ export function parseTokenExpiryHeader(rawHeader, nowMs = Date.now()) {
   };
 }
 
+function runTimestampMs(run) {
+  if (!run) return 0;
+  const created = Date.parse(String(run.created_at || ""));
+  if (Number.isFinite(created)) return created;
+  const updated = Date.parse(String(run.updated_at || ""));
+  if (Number.isFinite(updated)) return updated;
+  return 0;
+}
+
 export function summarizeHealth(runs, rateLimit, repo, tokenExpiry = null, opts = {}) {
   const healthList =
     opts && Array.isArray(opts.healthWorkflowNames)
@@ -363,8 +372,17 @@ export function summarizeHealth(runs, rateLimit, repo, tokenExpiry = null, opts 
   const list = Array.isArray(runs) ? runs : [];
   const latestByName = new Map();
   for (const run of list) {
-    if (!run || !run.name || latestByName.has(run.name)) continue;
-    latestByName.set(run.name, run);
+    if (!run || !run.name) continue;
+    const prev = latestByName.get(run.name);
+    if (!prev) {
+      latestByName.set(run.name, run);
+      continue;
+    }
+    const curTs = runTimestampMs(run);
+    const prevTs = runTimestampMs(prev);
+    if (curTs > prevTs || (curTs === prevTs && Number(run.id || 0) > Number(prev.id || 0))) {
+      latestByName.set(run.name, run);
+    }
   }
   const lines = [`<b>System Health</b> (${escapeHtml(repo)})`, ""];
   for (const wfName of healthList) {
@@ -384,6 +402,10 @@ export function summarizeHealth(runs, rateLimit, repo, tokenExpiry = null, opts 
     lines.push(`GitHub API Core: <code>${core.remaining}/${core.limit}</code> (resets ${escapeHtml(resetUtc)})`);
   } else {
     lines.push("GitHub API Core: unavailable");
+  }
+  if (opts && opts.telegramRepoError) {
+    const tgLabel = opts.telegramRepo || "TELEGRAM_REPO";
+    lines.push(`Telegram Repo (<code>${escapeHtml(tgLabel)}</code>): <code>${escapeHtml(opts.telegramRepoError)}</code>`);
   }
   if (tokenExpiry && tokenExpiry.isoDate) {
     const tag =
@@ -409,13 +431,25 @@ export function summarizeHealth(runs, rateLimit, repo, tokenExpiry = null, opts 
   };
 }
 
+const TELEGRAM_HEALTH_WORKFLOW_FILES = Object.freeze([
+  "deploy-bot.yml",
+  "news-feed.yml",
+  "promote-kernelab.yml",
+]);
+
 export async function renderHealthMessage(env, opts = {}) {
   const repo = repoFromEnv(env);
   const tgRepo = telegramRepoFromEnv(env);
-  const [runsRes, rateRes, tgRunsRes] = await Promise.all([
+  const queryTgRepo = tgRepo !== repo;
+  const [runsRes, rateRes, tgRunsRes, ...tgWfResults] = await Promise.all([
     ghFetch(env, `/repos/${repo}/actions/runs?per_page=50`),
     ghFetch(env, "/rate_limit").catch(() => null),
-    tgRepo !== repo ? ghFetch(env, `/repos/${tgRepo}/actions/runs?per_page=15`).catch(() => null) : Promise.resolve(null),
+    queryTgRepo ? ghFetch(env, `/repos/${tgRepo}/actions/runs?per_page=15`).catch(() => null) : Promise.resolve(null),
+    ...(queryTgRepo
+      ? TELEGRAM_HEALTH_WORKFLOW_FILES.map((wf) =>
+          ghFetch(env, `/repos/${tgRepo}/actions/workflows/${encodeURIComponent(wf)}/runs?per_page=1`).catch(() => null)
+        )
+      : []),
   ]);
   if (!runsRes.ok) {
     return {
@@ -432,12 +466,39 @@ export async function renderHealthMessage(env, opts = {}) {
   const tokenExpiry = parseTokenExpiryHeader(expHdr);
   const runsData = await runsRes.json();
   const tgRunsData = tgRunsRes && tgRunsRes.ok ? await tgRunsRes.json().catch(() => null) : null;
+  const tgWfRuns = [];
+  let telegramRepoError = "";
+
+  if (queryTgRepo) {
+    if (!tgRunsRes) {
+      telegramRepoError = "fetch failed";
+    } else if (!tgRunsRes.ok) {
+      telegramRepoError = `HTTP ${tgRunsRes.status}`;
+    }
+    for (let i = 0; i < tgWfResults.length; i += 1) {
+      const wfRes = tgWfResults[i];
+      const wfFile = TELEGRAM_HEALTH_WORKFLOW_FILES[i];
+      if (wfRes && wfRes.ok) {
+        const wfData = await wfRes.json().catch(() => null);
+        if (Array.isArray(wfData && wfData.workflow_runs)) {
+          tgWfRuns.push(...wfData.workflow_runs);
+        }
+      } else if (!telegramRepoError && wfFile !== "promote-kernelab.yml") {
+        telegramRepoError = wfRes ? `HTTP ${wfRes.status} (${wfFile})` : `fetch failed (${wfFile})`;
+      }
+    }
+  }
+
   const combinedRuns = [
     ...(Array.isArray(runsData && runsData.workflow_runs) ? runsData.workflow_runs : []),
     ...(Array.isArray(tgRunsData && tgRunsData.workflow_runs) ? tgRunsData.workflow_runs : []),
+    ...tgWfRuns,
   ];
   const rateData = rateRes && rateRes.ok ? await rateRes.json().catch(() => null) : null;
-  return summarizeHealth(combinedRuns, rateData, repo, tokenExpiry, opts);
+  const summaryOpts = telegramRepoError
+    ? { ...opts, telegramRepo: tgRepo, telegramRepoError }
+    : opts;
+  return summarizeHealth(combinedRuns, rateData, repo, tokenExpiry, summaryOpts);
 }
 
 export function summarizeRunLogs(run, jobs, annotationsByJobId, repo) {
@@ -1182,8 +1243,8 @@ export function createOpsHealth({
     renderOpsMenu,
     renderOpsConfirm,
     parseTokenExpiryHeader,
-    summarizeHealth: (runs, rateLimit, repo, tokenExpiry = null) =>
-      summarizeHealth(runs, rateLimit, repo, tokenExpiry, opts),
+    summarizeHealth: (runs, rateLimit, repo, tokenExpiry = null, extraOpts = {}) =>
+      summarizeHealth(runs, rateLimit, repo, tokenExpiry, { ...opts, ...(extraOpts && typeof extraOpts === "object" ? extraOpts : {}) }),
     renderHealthMessage: (env) => renderHealthMessage(env, opts),
     summarizeRunLogs,
     renderLogsMessage,

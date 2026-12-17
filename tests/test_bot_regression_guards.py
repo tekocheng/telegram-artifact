@@ -27,9 +27,10 @@ def _resolve_builder_root() -> Path | None:
         return None
     if env_dir:
         cand = Path(env_dir).resolve()
-        if (cand / ".github" / "workflows" / "channel-manager.yml").is_file():
-            return cand
-        return None
+        expected = cand / ".github" / "workflows" / "channel-manager.yml"
+        if not expected.is_file():
+            raise RuntimeError(f"BUILDER_ROOT={env_dir!r} is invalid: missing {expected}")
+        return cand
     sibling = ROOT.parent / "kernel-builder"
     if (sibling / ".github" / "workflows" / "channel-manager.yml").is_file():
         return sibling
@@ -289,8 +290,8 @@ console.log(JSON.stringify({ text: summary.text, parsed }));
 
             posted: list[str] = []
 
-            def fake_tg(method: str, payload: dict) -> dict:
-                if method == "sendMessage":
+            def fake_tg(url: str, payload: dict) -> dict:
+                if str(url).endswith("/sendMessage"):
                     posted.append(str(payload.get("text", "")))
                 return {"ok": True, "result": {"message_id": len(posted) + 1}}
 
@@ -305,6 +306,7 @@ console.log(JSON.stringify({ text: summary.text, parsed }));
                 post_delay=0,
             )
             self.assertEqual(res1["posted"], 1)
+            self.assertEqual(len(posted), 1)
             st1 = store.load()
             self.assertIn("rel:v2", st1["feeds"]["f1"]["seen_ids"])
             self.assertNotIn("rel:v2", st1["feeds"]["f2"]["seen_ids"])
@@ -319,6 +321,7 @@ console.log(JSON.stringify({ text: summary.text, parsed }));
                 post_delay=0,
             )
             self.assertEqual(res2["posted"], 1)
+            self.assertEqual(len(posted), 2)
             self.assertIn("rel:v2", store.load()["feeds"]["f2"]["seen_ids"])
 
             store2 = FileStateStore(tmp / "state2.json")

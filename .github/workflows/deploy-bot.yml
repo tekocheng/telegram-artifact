@@ -42,7 +42,8 @@ jobs:
           set -euo pipefail
           node --check bot/worker.js
           for f in bot/src/*.js; do node --check "$f"; done
-          python3 -m unittest tests/test_telegram_bot_worker.py -v
+          # Run full unit test suite (including tests/test_telegram_bot_worker.py)
+          python3 -m unittest discover -s tests -v
 
       - name: Resolve Worker target and check Cloudflare credentials
         id: creds

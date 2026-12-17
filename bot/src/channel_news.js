@@ -21,6 +21,38 @@ export const NEWS_STATE_MARKER_RE = /<!--\s*telegram-news-state:(\{[\s\S]*?\})\s
 
 export const VALID_NEWS_FEED_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
+const MAX_DISPLAY_ID_LEN = 40;
+const MAX_SUMMARY_CHARS = 3900;
+
+function capDisplayId(value, maxLen = MAX_DISPLAY_ID_LEN) {
+  const raw = String(value || "");
+  if (raw.length <= maxLen) return raw;
+  return `${raw.slice(0, Math.max(1, maxLen - 3))}...`;
+}
+
+function truncateLinesToLimit(lines, maxChars = MAX_SUMMARY_CHARS, suffix = "... (truncated)") {
+  const full = lines.join("\n").trim();
+  if (full.length <= maxChars) return full;
+  const budget = Math.max(0, maxChars - suffix.length - 1);
+  const kept = [];
+  let used = 0;
+  for (const rawLine of lines) {
+    const ln = String(rawLine);
+    const cost = ln.length + (kept.length > 0 ? 1 : 0);
+    if (used + cost > budget) break;
+    kept.push(ln);
+    used += cost;
+  }
+  while (kept.length > 0 && kept[kept.length - 1].trim() === "") {
+    kept.pop();
+  }
+  if (kept.length === 0 && lines.length > 0) {
+    kept.push(escapeHtml(String(lines[0]).replace(/<[^>]+>/g, "").slice(0, Math.min(120, budget))));
+  }
+  kept.push(suffix);
+  return kept.join("\n");
+}
+
 export function parseChannelStateFromReleases(releases) {
   const list = Array.isArray(releases) ? releases : [];
   const stateRel = list.find((r) => r && String(r.tag_name || "").toLowerCase() === CHANNEL_STATE_TAG);
@@ -117,7 +149,7 @@ export function summarizeChannelState(state, repo) {
     { text: "Reload", callback_data: "chan:view" },
     { text: "Menu", callback_data: "menu:root" },
   ]);
-  return { text: lines.join("\n").trim(), parse_mode: "HTML", reply_markup: { inline_keyboard: kb } };
+  return { text: truncateLinesToLimit(lines), parse_mode: "HTML", reply_markup: { inline_keyboard: kb } };
 }
 
 export function summarizeChannelTag(state, tag) {
@@ -497,7 +529,7 @@ export function summarizeNewsState(state, feeds, repo, focusFeedId = "", meta = 
       ...(cfg && cfg.respect_quiet_hours ? ["Quiet hours: respected"] : []),
       `Source: <code>${escapeHtml(target)}</code>`,
       `Tags: <code>${escapeHtml(tags || "-")}</code>`,
-      `Last item: <code>${escapeHtml((stEntry && stEntry.last_id) || "none")}</code>`,
+      `Last item: <code>${escapeHtml(capDisplayId((stEntry && stEntry.last_id) || "none"))}</code>`,
       ...(stEntry && stEntry.last_title ? [`Headline: ${escapeHtml(stEntry.last_title)}`] : []),
       `Seen history: ${stEntry && Array.isArray(stEntry.seen_ids) ? stEntry.seen_ids.length : 0} items`,
       `Last posted: <code>${escapeHtml((stEntry && stEntry.last_posted_at) || "never")}</code>`,
@@ -505,7 +537,7 @@ export function summarizeNewsState(state, feeds, repo, focusFeedId = "", meta = 
       ...(stEntry && stEntry.last_error ? [`Last error: <code>${escapeHtml(stEntry.last_error)}</code>`] : []),
     ];
     return {
-      text: lines.join("\n"),
+      text: truncateLinesToLimit(lines),
       parse_mode: "HTML",
       reply_markup: {
         inline_keyboard: [
@@ -544,7 +576,7 @@ export function summarizeNewsState(state, feeds, repo, focusFeedId = "", meta = 
   for (const cfg of feedList) {
     const fid = String(cfg.id);
     const stEntry = stateFeeds[fid] && typeof stateFeeds[fid] === "object" ? stateFeeds[fid] : null;
-    const lastId = stEntry && stEntry.last_id ? stEntry.last_id : "unseeded";
+    const lastId = capDisplayId(stEntry && stEntry.last_id ? stEntry.last_id : "unseeded");
     const mutedTag = mutedSet.has(fid.toLowerCase()) ? " [muted]" : "";
     const errSuffix = stEntry && stEntry.last_error ? ` [err: ${escapeHtml(String(stEntry.last_error).slice(0, 36))}]` : "";
     const enLabel = cfg.enabled === false ? "off" : "on";
@@ -576,7 +608,7 @@ export function summarizeNewsState(state, feeds, repo, focusFeedId = "", meta = 
     { text: "Refresh", callback_data: "news:view" },
     { text: "Menu", callback_data: "menu:root" },
   ]);
-  return { text: lines.join("\n"), parse_mode: "HTML", reply_markup: { inline_keyboard: kb } };
+  return { text: truncateLinesToLimit(lines), parse_mode: "HTML", reply_markup: { inline_keyboard: kb } };
 }
 
 export async function fetchNewsContext(env) {
@@ -772,20 +804,52 @@ export function parsePromoteCommand(rest) {
 export function parsePromoteAppCommand(rest) {
   const tokens = String(rest || "").trim().split(/\s+/).filter(Boolean);
   let tag = "latest";
+  let tagSet = false;
   let dry_run = "false";
   const noteParts = [];
+  let inLeadingFlags = true;
+  let endOfFlags = false;
+  const usage = "Format: /promoteapp [tag|latest] [--dry] [note]";
+
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
     const low = tok.toLowerCase();
-    if (i === 0 && (low === "latest" || /^v?[0-9][0-9A-Za-z._-]{0,48}$/.test(tok))) {
-      tag = low === "latest" ? "latest" : tok;
-    } else if (low === "dry" || low === "dry_run" || low === "--dry") {
-      dry_run = "true";
-    } else if (i === 0 && !low.startsWith("--")) {
-      return { error: `Invalid KerneLab release tag '${tok}'. Use v1.0.1 or latest.` };
-    } else {
-      noteParts.push(tok);
+    const isTagToken = low === "latest" || /^v?[0-9][0-9A-Za-z._-]{0,48}$/.test(tok);
+
+    if (!endOfFlags && tok === "--") {
+      inLeadingFlags = false;
+      endOfFlags = true;
+      continue;
     }
+
+    if (inLeadingFlags) {
+      if (low === "--dry" || low === "--dry-run" || low === "dry" || low === "dry_run") {
+        dry_run = "true";
+        continue;
+      }
+      if (tok.startsWith("--")) {
+        return { error: `Unknown /promoteapp option '${tok}'. ${usage}` };
+      }
+      if (!tagSet && isTagToken) {
+        tag = low === "latest" ? "latest" : tok;
+        tagSet = true;
+        continue;
+      }
+      if (i === 0) {
+        return { error: `Invalid KerneLab release tag '${tok}'. Use v1.0.1 or latest.` };
+      }
+      inLeadingFlags = false;
+    }
+
+    if (!endOfFlags && tok.startsWith("--")) {
+      if (low === "--dry" || low === "--dry-run") {
+        dry_run = "true";
+        continue;
+      }
+      return { error: `Unknown /promoteapp option '${tok}'. ${usage}` };
+    }
+
+    noteParts.push(tok);
   }
   const note = stripNewsEmojis(noteParts.join(" ")).trim().slice(0, 180);
   return {

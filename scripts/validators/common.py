@@ -56,37 +56,51 @@ def read_env(path: Path, root: Path | None = None) -> dict[str, str]:
 
 def section_inputs(text: str, section: str, label: str) -> list[str]:
     """Names of the inputs declared under `on.<section>` (workflow_dispatch or workflow_call)."""
-    match = re.search(rf"(?ms)^  {section}:\n    inputs:\n(.*?)(?=^ {{0,4}}\S|\Z)", text)
+    match = re.search(
+        rf"(?ms)^  {section}:[ \t]*(?:#[^\n]*)?\n    inputs:[ \t]*(?:#[^\n]*)?\n(.*?)(?=^ {{0,4}}\S|\Z)",
+        text,
+    )
     require(match is not None, f"{label} must declare {section} inputs")
-    return re.findall(r"(?m)^      ([A-Za-z_][A-Za-z0-9_]*):\s*$", match.group(1))
+    return re.findall(r"(?m)^      ([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(?:#[^\n]*)?$", match.group(1))
 
 
 def workflow_choice_options(text: str, input_name: str) -> list[str]:
-    match = re.search(r"(?ms)^  workflow_dispatch:\n    inputs:\n(.*?)(?=^ {{0,4}}\S|\Z)", text)
+    match = re.search(
+        r"(?ms)^  workflow_dispatch:[ \t]*(?:#[^\n]*)?\n    inputs:[ \t]*(?:#[^\n]*)?\n(.*?)(?=^ {0,4}\S|\Z)",
+        text,
+    )
     in_lines = match.group(1).splitlines() if match else text.splitlines()
     start = None
     for index, line in enumerate(in_lines):
-        if re.match(rf"^      {re.escape(input_name)}:\s*$", line):
+        if re.match(rf"^      {re.escape(input_name)}:[ \t]*(?:#.*)?$", line):
             start = index
             break
     require(start is not None, f"Workflow is missing input '{input_name}'")
     end = len(in_lines)
     for index in range(start + 1, len(in_lines)):
         line = in_lines[index]
-        if re.match(r"^      [A-Za-z0-9_-]+:\s*$", line) or (line.strip() and not line.startswith("      ")):
+        if re.match(r"^      [A-Za-z0-9_-]+:[ \t]*(?:#.*)?$", line) or (line.strip() and not line.startswith("      ")):
             end = index
             break
     section = in_lines[start:end]
-    type_choice = any(re.match(r"^        type:\s*choice\s*$", line) for line in section)
+    type_choice = any(re.match(r"^        type:[ \t]*choice[ \t]*(?:#.*)?$", line) for line in section)
     if not type_choice:
         return []
-    options_at = next((i for i, line in enumerate(section) if re.match(r"^        options:\s*$", line)), None)
+    options_at = next((i for i, line in enumerate(section) if re.match(r"^        options:[ \t]*(?:#.*)?$", line)), None)
     require(options_at is not None, f"Choice input '{input_name}' has no options list")
     result: list[str] = []
     for line in section[options_at + 1:]:
-        match_opt = re.match(r"^          -\s+([^\s#]+)\s*$", line)
+        match_opt = re.match(r"^          -[ \t]+(.+?)[ \t]*$", line)
         if match_opt:
-            result.append(match_opt.group(1))
+            raw_val = match_opt.group(1).strip()
+            if len(raw_val) >= 2 and raw_val[0] in {'"', "'"}:
+                quote = raw_val[0]
+                end_q = raw_val.find(quote, 1)
+                val = raw_val[1:end_q] if end_q != -1 else raw_val.strip(quote)
+            else:
+                val = re.sub(r"[ \t]+#.*$", "", raw_val).strip()
+            if val:
+                result.append(val)
         elif line.strip() and not line.startswith("          "):
             break
     return result

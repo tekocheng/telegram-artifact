@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -16,7 +17,119 @@ import urllib.request
 from typing import Any, Callable
 
 DEFAULT_USER_AGENT = "kernel-builder"
+DEFAULT_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB safety cap
 GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+_ORIG_URLOPEN = urllib.request.urlopen
+_SENSITIVE_REDIRECT_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
+_BLOCKED_HOSTNAMES = frozenset(
+    {
+        "localhost",
+        "ip6-localhost",
+        "ip6-loopback",
+        "metadata",
+        "metadata.google.internal",
+    }
+)
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
+
+
+def _ip_is_disallowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return _ip_is_disallowed(ip.ipv4_mapped)
+    return False
+
+
+def is_private_or_local_host(host: str) -> bool:
+    """Return True if host is empty, local, link-local, private, or an obfuscated IP literal."""
+    clean = str(host or "").strip().lower().rstrip(".")
+    if not clean:
+        return True
+    if clean in _BLOCKED_HOSTNAMES or any(clean.endswith(sfx) for sfx in _BLOCKED_HOST_SUFFIXES):
+        return True
+    # Strip IPv6 brackets and zone identifiers (e.g. fe80::1%eth0) before IP parsing.
+    ip_cand = clean.strip("[]").split("%", 1)[0]
+    try:
+        return _ip_is_disallowed(ipaddress.ip_address(ip_cand))
+    except ValueError:
+        pass
+    # Reject single-integer or hex IPv4 literals (e.g. 2130706433, 0x7f000001).
+    if re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)", ip_cand):
+        try:
+            num = int(ip_cand, 0)
+            if 0 <= num <= 0xFFFFFFFF:
+                return _ip_is_disallowed(ipaddress.IPv4Address(num))
+        except ValueError:
+            return True
+    # Reject octal/hex/short dotted IPv4 forms (e.g. 0177.0.0.1, 127.1).
+    parts = ip_cand.split(".")
+    if 2 <= len(parts) <= 4 and all(re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)", p) for p in parts):
+        try:
+            octets: list[int] = []
+            for p in parts[:-1]:
+                val = int(p, 16) if p.startswith("0x") else (int(p, 8) if p.startswith("0") and len(p) > 1 else int(p, 10))
+                if not 0 <= val <= 255:
+                    return True
+                octets.append(val)
+            last = parts[-1]
+            last_val = int(last, 16) if last.startswith("0x") else (int(last, 8) if last.startswith("0") and len(last) > 1 else int(last, 10))
+            remaining_bits = (5 - len(parts)) * 8
+            if not 0 <= last_val < (1 << remaining_bits):
+                return True
+            packed = 0
+            for idx, val in enumerate(octets):
+                packed |= val << (24 - idx * 8)
+            packed |= last_val
+            return _ip_is_disallowed(ipaddress.IPv4Address(packed))
+        except ValueError:
+            return True
+    return False
+
+
+def _origin_key(parts: urllib.parse.SplitResult) -> tuple[str, str, int]:
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    default_port = 443 if scheme == "https" else 80
+    return (scheme, host, parts.port or default_port)
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Redirect handler blocking SSRF targets and stripping credentials cross-origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        dest = urllib.parse.urlsplit(target)
+        if dest.scheme.lower() not in {"http", "https"}:
+            raise urllib.error.URLError(f"Blocked redirect to disallowed scheme: {dest.scheme!r}")
+        if dest.username is not None or dest.password is not None or "@" in dest.netloc:
+            raise urllib.error.URLError("Blocked redirect containing URL userinfo")
+        if is_private_or_local_host(dest.hostname or ""):
+            raise urllib.error.URLError(f"Blocked redirect to private/local host: {dest.hostname!r}")
+
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+
+        orig = urllib.parse.urlsplit(req.full_url)
+        try:
+            same_origin = _origin_key(orig) == _origin_key(dest)
+        except ValueError:
+            same_origin = False
+
+        if not same_origin:
+            for hdr_map in (new_req.headers, new_req.unredirected_hdrs):
+                for key in list(hdr_map.keys()):
+                    if key.lower() in _SENSITIVE_REDIRECT_HEADERS:
+                        del hdr_map[key]
+        return new_req
 
 
 def env_github_token(token: str = "") -> str:
@@ -59,12 +172,54 @@ def _is_retryable_error(exc: Exception) -> bool:
     return isinstance(exc, (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError))
 
 
-def _retry_delay(attempt: int, backoff: float, exc: Exception) -> float:
-    if isinstance(exc, urllib.error.HTTPError) and exc.headers is not None:
-        raw = exc.headers.get("Retry-After")
-        if raw and raw.strip().isdigit():
-            return float(min(max(1, int(raw.strip())), 30))
+def _extract_telegram_retry_after(exc: urllib.error.HTTPError) -> int | None:
+    """Extract Telegram JSON parameters.retry_after from an HTTPError body once."""
+    body = getattr(exc, "_cached_body", None)
+    if body is None and getattr(exc, "fp", None) is not None:
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            body = ""
+        try:
+            setattr(exc, "_cached_body", body)
+        except Exception:  # noqa: BLE001
+            pass
+    if body:
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, dict):
+                params = parsed.get("parameters")
+                if isinstance(params, dict):
+                    ra = params.get("retry_after")
+                    if isinstance(ra, (int, float)) and not isinstance(ra, bool) and ra > 0:
+                        return int(ra)
+        except Exception:  # noqa: BLE001
+            pass
+    return None
+
+
+def _retry_delay(attempt: int, backoff: float, exc: Exception, *, max_delay: float = 30.0) -> float:
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.headers is not None:
+            raw = exc.headers.get("Retry-After")
+            if raw and raw.strip().isdigit():
+                return float(min(max(1, int(raw.strip())), max_delay))
+        if exc.code == 429:
+            ra = _extract_telegram_retry_after(exc)
+            if ra is not None:
+                return float(min(max(1, ra), max_delay))
     return max(0.0, backoff * attempt)
+
+
+def _read_capped(resp: Any, max_bytes: int, url: str) -> bytes:
+    limit = max(1, int(max_bytes))
+    try:
+        data = resp.read(limit + 1)
+    except TypeError:
+        data = resp.read()
+    if len(data) > limit:
+        raise ValueError(f"Response from {url} exceeded {limit} bytes")
+    return data
 
 
 def http_get_bytes(
@@ -75,17 +230,21 @@ def http_get_bytes(
     retries: int = 3,
     backoff: float = 1.5,
     user_agent: str = DEFAULT_USER_AGENT,
+    max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> bytes:
     """GET a URL and return raw bytes, retrying transient network/5xx/429 errors."""
     req_headers = _merge_headers(headers, user_agent=user_agent)
     attempts = max(1, retries)
     last_err: Exception | None = None
+    use_safe_opener = urllib.request.urlopen is _ORIG_URLOPEN
+    opener = urllib.request.build_opener(_SafeRedirectHandler()) if use_safe_opener else None
 
     for attempt in range(1, attempts + 1):
         req = urllib.request.Request(url, headers=req_headers)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read()
+            ctx = opener.open(req, timeout=timeout) if opener is not None else urllib.request.urlopen(req, timeout=timeout)
+            with ctx as resp:
+                return _read_capped(resp, max_bytes, url)
         except Exception as exc:  # noqa: BLE001 - narrowed via _is_retryable_error
             if not _is_retryable_error(exc) or attempt >= attempts:
                 raise
@@ -106,6 +265,7 @@ def http_get_text(
     retries: int = 3,
     backoff: float = 1.5,
     user_agent: str = DEFAULT_USER_AGENT,
+    max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> str:
     """GET a URL and decode the response body as UTF-8."""
     return http_get_bytes(
@@ -115,6 +275,7 @@ def http_get_text(
         retries=retries,
         backoff=backoff,
         user_agent=user_agent,
+        max_bytes=max_bytes,
     ).decode("utf-8", errors="replace")
 
 
@@ -128,6 +289,7 @@ def http_get_json(
     backoff: float = 1.5,
     user_agent: str = DEFAULT_USER_AGENT,
     getter: Callable[..., bytes | str] | None = None,
+    max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> Any:
     """GET a URL and parse the response as JSON."""
     req_headers = github_headers(token, user_agent=user_agent)
@@ -143,6 +305,7 @@ def http_get_json(
             retries=retries,
             backoff=backoff,
             user_agent=user_agent,
+            max_bytes=max_bytes,
         )
     text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
     return json.loads(text)
@@ -295,25 +458,27 @@ def _truncate_utf16(text: str, max_units: int = 4096) -> str:
 
 
 _HTML_TAG_RE = re.compile(r"<(/?)([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>")
+_TRAILING_ENTITY_RE = re.compile(r"&(?:[A-Za-z][A-Za-z0-9]{0,15}|#[0-9]{1,7}|#x[0-9A-Fa-f]{1,6})?$")
 
 
-def _truncate_html_utf16(text: str, max_units: int = 4096) -> str:
-    """Truncate Telegram HTML safely by UTF-16 units without breaking tags or entities."""
-    raw = str(text or "")
-    if len(raw.encode("utf-16-le")) // 2 <= max_units:
-        return raw
-    # Reserve headroom for closing any open tags (e.g. </code></pre></b>).
-    reserve = min(64, max(0, max_units // 8))
-    cut = _truncate_utf16(raw, max(1, max_units - reserve))
-    # Drop any incomplete trailing HTML tag or entity.
+def _utf16_len(text: str) -> int:
+    return len(str(text or "").encode("utf-16-le")) // 2
+
+
+def _clean_html_cut(fragment: str) -> str:
+    cut = fragment
     last_lt = cut.rfind("<")
     last_gt = cut.rfind(">")
     if last_lt > last_gt:
         cut = cut[:last_lt]
-    cut = re.sub(r"&[A-Za-z0-9#]{0,10}$", "", cut).rstrip()
-    # Close any unclosed formatting tags in reverse order.
+    return _TRAILING_ENTITY_RE.sub("", cut).rstrip()
+
+
+def _closing_tags_for(fragment: str) -> str:
     open_tags: list[str] = []
-    for m in _HTML_TAG_RE.finditer(cut):
+    for m in _HTML_TAG_RE.finditer(fragment):
+        if m.group(0).endswith("/>"):
+            continue
         is_close, tag = bool(m.group(1)), m.group(2).lower()
         if not is_close:
             open_tags.append(tag)
@@ -322,16 +487,29 @@ def _truncate_html_utf16(text: str, max_units: int = 4096) -> str:
                 if open_tags[idx] == tag:
                     del open_tags[idx:]
                     break
-    closing = "".join(f"</{tag}>" for tag in reversed(open_tags))
-    if closing and (len((cut + closing).encode("utf-16-le")) // 2) > max_units:
-        closing_units = len(closing.encode("utf-16-le")) // 2
-        cut = _truncate_utf16(cut, max(0, max_units - closing_units))
-        last_lt = cut.rfind("<")
-        last_gt = cut.rfind(">")
-        if last_lt > last_gt:
-            cut = cut[:last_lt]
-        cut = re.sub(r"&[A-Za-z0-9#]{0,10}$", "", cut).rstrip()
-    return cut + closing
+    return "".join(f"</{tag}>" for tag in reversed(open_tags))
+
+
+def _truncate_html_utf16(text: str, max_units: int = 4096) -> str:
+    """Truncate Telegram HTML safely by UTF-16 units with balanced closing tags."""
+    raw = str(text or "")
+    limit = max(0, int(max_units))
+    if limit == 0:
+        return ""
+    if _utf16_len(raw) <= limit:
+        return raw
+
+    budget = limit
+    while budget > 0:
+        cut = _clean_html_cut(_truncate_utf16(raw, budget))
+        closing = _closing_tags_for(cut)
+        candidate = cut + closing
+        if _utf16_len(candidate) <= limit:
+            return candidate
+        closing_units = _utf16_len(closing)
+        next_budget = min(budget - 1, max(0, limit - closing_units))
+        budget = next_budget
+    return ""
 
 
 def send_telegram_text(
@@ -390,8 +568,34 @@ def send_telegram_text(
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     status = getattr(resp, "status", 200)
                     if 200 <= status < 300:
-                        delivered = True
-                        break
+                        raw_body = resp.read().decode("utf-8", errors="replace") if hasattr(resp, "read") else ""
+                        try:
+                            parsed = json.loads(raw_body) if raw_body.strip() else None
+                        except json.JSONDecodeError:
+                            parsed = None
+                        if isinstance(parsed, dict) and parsed.get("ok") is True:
+                            delivered = True
+                            break
+                        if isinstance(parsed, dict):
+                            desc = str(parsed.get("description") or parsed)
+                            err_code = parsed.get("error_code")
+                            params = parsed.get("parameters")
+                            ra = params.get("retry_after") if isinstance(params, dict) else None
+                            last_exc = RuntimeError(f"Telegram API error (ok={parsed.get('ok')!r}): {desc}")
+                            if err_code == 429 and isinstance(ra, (int, float)) and not isinstance(ra, bool) and ra > 0 and attempt < attempts:
+                                time.sleep(float(min(max(1, int(ra)), 30)))
+                                continue
+                            if isinstance(err_code, int) and (err_code == 429 or 500 <= err_code < 600) and attempt < attempts:
+                                if backoff > 0:
+                                    time.sleep(backoff * attempt)
+                                continue
+                            break
+                        last_exc = RuntimeError(f"Invalid Telegram JSON response (HTTP {status})")
+                        if attempt >= attempts:
+                            break
+                        if backoff > 0:
+                            time.sleep(backoff * attempt)
+                        continue
                     last_exc = RuntimeError(f"HTTP {status}")
                     if attempt >= attempts:
                         break

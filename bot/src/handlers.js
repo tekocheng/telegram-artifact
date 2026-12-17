@@ -45,7 +45,12 @@ export function createHandlers(deps) {
     try {
       const ctx = { data, msg, editBase };
       if (await handleOpsCallback(cb, env, ctx)) return;
-      await handleBuildCallback(cb, env, ctx);
+      if (await handleBuildCallback(cb, env, ctx)) return;
+      await tgApi(env, "answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text: "Action unavailable or expired.",
+        show_alert: false,
+      });
     } catch (err) {
       await tgApi(env, "answerCallbackQuery", {
         callback_query_id: cb.id,

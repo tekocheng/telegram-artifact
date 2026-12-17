@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import sys
 import time
@@ -29,6 +30,10 @@ from .common import (
 )
 
 
+MAX_TELEGRAM_RETRY_AFTER = 120
+MAX_ADMIN_ALERT_LINES = 15
+
+
 def _telegram_api_post(
     bot_token: str,
     method: str,
@@ -54,29 +59,45 @@ def _telegram_api_post(
                 with urllib.request.urlopen(req, timeout=25) as resp:
                     resp_obj = json.loads(resp.read().decode("utf-8", errors="replace"))
             if isinstance(resp_obj, dict) and resp_obj.get("ok") is False:
-                retry_after = int((resp_obj.get("parameters") or {}).get("retry_after") or 0)
-                if resp_obj.get("error_code") == 429 and retry_after > 0 and attempt < attempts:
-                    time.sleep(min(retry_after + 1, 35))
-                    continue
+                params = resp_obj.get("parameters") if isinstance(resp_obj.get("parameters"), dict) else {}
+                retry_after = int(params.get("retry_after") or 0)
+                if resp_obj.get("error_code") == 429 and retry_after > 0:
+                    if retry_after > MAX_TELEGRAM_RETRY_AFTER:
+                        raise RuntimeError(
+                            f"Telegram 429 retry_after={retry_after}s exceeds {MAX_TELEGRAM_RETRY_AFTER}s ceiling on {method}: "
+                            f"{resp_obj.get('description') or resp_obj}"
+                        )
+                    if attempt < attempts:
+                        time.sleep(min(retry_after + 1, MAX_TELEGRAM_RETRY_AFTER))
+                        continue
                 raise RuntimeError(f"Telegram API error on {method}: {resp_obj.get('description') or resp_obj}")
             return resp_obj if isinstance(resp_obj, dict) else {"ok": True}
         except urllib.error.HTTPError as exc:
             last_err = exc
             raw_err = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-            if exc.code == 429 and attempt < attempts:
+            if exc.code == 429:
                 retry_after = 2
                 try:
                     err_json = json.loads(raw_err)
-                    retry_after = int((err_json.get("parameters") or {}).get("retry_after") or retry_after)
+                    if isinstance(err_json, dict) and isinstance(err_json.get("parameters"), dict):
+                        retry_after = int(err_json["parameters"].get("retry_after") or retry_after)
                 except Exception:  # noqa: BLE001
-                    pass
-                time.sleep(min(max(1, retry_after) + 1, 35))
-                continue
+                    if exc.headers is not None:
+                        hdr_ra = exc.headers.get("Retry-After")
+                        if hdr_ra and hdr_ra.strip().isdigit():
+                            retry_after = int(hdr_ra.strip())
+                if retry_after > MAX_TELEGRAM_RETRY_AFTER:
+                    raise RuntimeError(
+                        f"Telegram HTTP 429 retry_after={retry_after}s exceeds {MAX_TELEGRAM_RETRY_AFTER}s ceiling on {method}: {raw_err[:240]}"
+                    ) from exc
+                if attempt < attempts:
+                    time.sleep(min(max(1, retry_after) + 1, MAX_TELEGRAM_RETRY_AFTER))
+                    continue
             if 500 <= exc.code < 600 and attempt < attempts:
                 time.sleep(1.5 * attempt)
                 continue
             raise RuntimeError(f"Telegram HTTP {exc.code} on {method}: {raw_err[:240]}") from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
             last_err = exc
             if attempt >= attempts:
                 raise
@@ -255,7 +276,10 @@ def sync_tools_directory(
 ) -> dict[str, Any]:
     """Create, edit in-place, and quietly pin the Latest APK & Tools Directory without unpinning other pins."""
     title = str(defaults.get("directory_title") or "Latest APK & Tools Directory").strip()
-    html_text = render_tools_directory(feeds, state, title=title, self_repo=self_repo)
+    html_text = gh_http._truncate_html_utf16(
+        render_tools_directory(feeds, state, title=title, self_repo=self_repo),
+        4096,
+    )
     cur_hash = directory_items_hash(feeds, state, title)
     dir_topic = str(defaults.get("directory_topic_id") or "").strip()
     dir_targets = apply_feed_topic(targets, dir_topic)
@@ -362,9 +386,10 @@ def build_admin_action_message(
     lines = ["<b>Upstream Update Detected</b>", ""]
     buttons: list[dict[str, str]] = []
     seen_cb: set[str] = set()
-    for fid, headline, actions in updates:
-        clean_title = sanitize_public_text(headline, self_repo) or fid
-        lines.append(f"- <code>{esc_text(fid)}</code>: {esc_text(clean_title)}")
+    for idx, (fid, headline, actions) in enumerate(updates):
+        if idx < MAX_ADMIN_ALERT_LINES:
+            clean_title = sanitize_public_text(headline, self_repo) or fid
+            lines.append(f"- <code>{esc_text(fid)}</code>: {esc_text(clean_title)}")
         for act in actions:
             spec = ADMIN_BUILD_ACTION_BUTTONS.get(str(act or "").strip())
             if not spec:
@@ -374,12 +399,14 @@ def build_admin_action_message(
                 continue
             seen_cb.add(cb)
             buttons.append({"text": label, "callback_data": cb})
+    if len(updates) > MAX_ADMIN_ALERT_LINES:
+        lines.append(f"... and {len(updates) - MAX_ADMIN_ALERT_LINES} more")
 
     if not buttons:
         return None
     trimmed = buttons[:6]
     keyboard = [trimmed[i : i + 2] for i in range(0, len(trimmed), 2)]
-    return "\n".join(lines).strip(), {"inline_keyboard": keyboard}
+    return gh_http._truncate_html_utf16("\n".join(lines).strip(), 4096), {"inline_keyboard": keyboard}
 
 
 def _send_admin_dm_html(
@@ -392,13 +419,14 @@ def _send_admin_dm_html(
 ) -> int:
     clean_token = str(bot_token or "").strip()
     admin_targets = gh_http.parse_telegram_targets(str(admin_chat_id or "").strip(), "")
-    if not clean_token or not admin_targets or not str(text or "").strip():
+    safe_text = gh_http._truncate_html_utf16(str(text or "").strip(), 4096)
+    if not clean_token or not admin_targets or not safe_text:
         return 0
     sent = 0
     for chat_id, topic_id in admin_targets:
         payload: dict[str, Any] = {
             "chat_id": chat_id,
-            "text": text,
+            "text": safe_text,
             "parse_mode": "HTML",
             "link_preview_options": {"is_disabled": True},
         }

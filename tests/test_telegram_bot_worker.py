@@ -18,9 +18,10 @@ def _resolve_builder_root() -> Path | None:
         return None
     if env_dir:
         cand = Path(env_dir).resolve()
-        if (cand / ".github" / "workflows" / "build-aosp.yml").is_file():
-            return cand
-        return None
+        expected = cand / ".github" / "workflows" / "build-aosp.yml"
+        if not expected.is_file():
+            raise RuntimeError(f"BUILDER_ROOT={env_dir!r} is invalid: missing {expected}")
+        return cand
     sibling = ROOT.parent / "kernel-builder"
     if (sibling / ".github" / "workflows" / "build-aosp.yml").is_file():
         return sibling
@@ -699,16 +700,37 @@ class TelegramBotWorkerTests(unittest.TestCase):
         wf_names = set()
         declared_ops_inputs = {}
         wf_texts = {}
-        wf_roots = [ROOT] + ([BUILDER_ROOT] if BUILDER_ROOT is not None else [])
-        for wf_root in wf_roots:
-            for wf_file in (wf_root / ".github" / "workflows").glob("*.yml"):
-                txt = wf_file.read_text(encoding="utf-8")
+        tg_repo_wfs = {"news-feed.yml", "promote-kernelab.yml"}
+        builder_ops_wfs = {
+            "check-updates.yml",
+            "auto-build.yml",
+            "cleanup.yml",
+            "clean-releases.yml",
+            "weekly-digest.yml",
+            "preflight.yml",
+            "channel-manager.yml",
+            "state-backup.yml",
+        }
+        for wf_file in (ROOT / ".github" / "workflows").glob("*.yml"):
+            txt = wf_file.read_text(encoding="utf-8")
+            for ln in txt.splitlines():
+                if ln.startswith("name:"):
+                    wf_names.add(ln.split(":", 1)[1].strip().strip('"').strip("'"))
+                    break
+            if wf_file.name in tg_repo_wfs:
                 wf_texts[wf_file.name] = txt
+                declared_ops_inputs[wf_file.name] = set(
+                    validate_mod.section_inputs(txt, "workflow_dispatch", wf_file.name)
+                )
+        if BUILDER_ROOT is not None:
+            for wf_file in (BUILDER_ROOT / ".github" / "workflows").glob("*.yml"):
+                txt = wf_file.read_text(encoding="utf-8")
                 for ln in txt.splitlines():
                     if ln.startswith("name:"):
                         wf_names.add(ln.split(":", 1)[1].strip().strip('"').strip("'"))
                         break
-                if wf_file.name in ("check-updates.yml", "auto-build.yml", "cleanup.yml", "clean-releases.yml", "weekly-digest.yml", "preflight.yml", "channel-manager.yml", "news-feed.yml", "state-backup.yml"):
+                if wf_file.name in builder_ops_wfs:
+                    wf_texts[wf_file.name] = txt
                     declared_ops_inputs[wf_file.name] = set(
                         validate_mod.section_inputs(txt, "workflow_dispatch", wf_file.name)
                     )
@@ -1595,6 +1617,47 @@ class TelegramBotWorkerTests(unittest.TestCase):
 
         lkm_disp = next(c for c in dispatches if "build-aospa-lkm.yml" in c["url"])
         self.assertEqual(lkm_disp["body"]["inputs"]["include_nomount"], "true")
+
+        # M68: Verify workflow_dispatch input & choice parity for promote-release, test-susfs, compat-matrix, promote-kernelab.
+        wf_texts: dict[str, str] = {
+            "promote-kernelab.yml": (ROOT / ".github" / "workflows" / "promote-kernelab.yml").read_text(encoding="utf-8"),
+        }
+        if BUILDER_ROOT is not None:
+            for wf_name in ("promote-release.yml", "test-susfs.yml", "compat-matrix.yml", "build-aospa-lkm.yml"):
+                wf_texts[wf_name] = (BUILDER_ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
+
+        declared_by_wf = {
+            name: set(validate_mod.section_inputs(txt, "workflow_dispatch", name))
+            for name, txt in wf_texts.items()
+        }
+        for disp in dispatches:
+            matched_wf = next((name for name in declared_by_wf if f"/workflows/{name}/dispatches" in disp["url"]), None)
+            if matched_wf is not None:
+                sent_inputs = disp["body"].get("inputs") or {}
+                unknown = sorted(set(sent_inputs.keys()) - declared_by_wf[matched_wf])
+                self.assertEqual(unknown, [], f"{matched_wf} received undeclared inputs: {unknown}")
+                for k, v in sent_inputs.items():
+                    self.assertIsInstance(v, str, f"{matched_wf} input {k!r} must be str")
+                    choices = validate_mod.workflow_choice_options(wf_texts[matched_wf], k)
+                    if choices:
+                        self.assertIn(v, choices, f"{matched_wf} {k}={v!r} not in {choices}")
+
+        pk_out = self.run_node(
+            f"""
+            import {{ parsePromoteAppCommand }} from {json.dumps(worker_url)};
+            console.log(JSON.stringify({{
+              defCmd: parsePromoteAppCommand(''),
+              dryCmd: parsePromoteAppCommand('v1.0.1 dry Smoke tested'),
+            }}));
+            """
+        )
+        pk_declared = declared_by_wf["promote-kernelab.yml"]
+        for key in ("defCmd", "dryCmd"):
+            self.assertEqual(pk_out[key]["workflow"], "promote-kernelab.yml")
+            sent_inputs = pk_out[key]["inputs"]
+            self.assertEqual(sorted(set(sent_inputs.keys()) - pk_declared), [])
+            for v in sent_inputs.values():
+                self.assertIsInstance(v, str)
 
         markup_edits = [c for c in out["calls"] if "/editMessageReplyMarkup" in c["url"]]
         self.assertEqual(len(markup_edits), 3, markup_edits)

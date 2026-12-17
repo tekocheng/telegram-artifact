@@ -32,12 +32,14 @@ from .state import (
     _merge_seen_ids,
     _select_unseen_posts,
     _update_directory_item_from_fetched,
+    normalize_state,
 )
 from .sources import (
     _fetch_posts_for_feed,
     format_github_commits_group_post,
 )
 from .delivery import (
+    MAX_ADMIN_ALERT_LINES,
     _send_admin_dm_html,
     build_admin_action_message,
     send_news_post,
@@ -90,6 +92,7 @@ def run_news_feed(
             "action": "poll",
             "skipped_unconfigured": True,
             "checked": 0,
+            "active_checked": 0,
             "posted": 0,
             "seeded": 0,
             "failed": 0,
@@ -97,9 +100,11 @@ def run_news_feed(
             "previews": [],
         }
 
+    all_config_ids = {str(f.get("id") or "").strip() for f in feeds if str(f.get("id") or "").strip()}
     state = state_store.load()
     feeds_state = state.setdefault("feeds", {})
     muted_set = {str(x).strip().lower() for x in (state.get("muted_feeds") or [])}
+    active_checked = 0
     total_posted = 0
     total_seeded = 0
     total_failed = 0
@@ -109,132 +114,90 @@ def run_news_feed(
     actionable_updates: list[tuple[str, str, list[str]]] = []
     state_dirty = False
 
-    for feed in selected:
-        fid = str(feed["id"])
-        if fid.lower() in muted_set and not force_post:
-            rows.append({"id": fid, "status": "muted", "posted": 0, "fetched": 0})
-            continue
+    def _checkpoint_state() -> None:
+        nonlocal feeds_state, state_dirty
+        if state_dirty and not dry_run:
+            pruned = normalize_state(state, active_feed_ids=all_config_ids)
+            state.clear()
+            state.update(pruned)
+            feeds_state = state.setdefault("feeds", {})
+            state_store.save(state)
+            state_dirty = False
 
-        prior = feeds_state.get(fid) if isinstance(feeds_state.get(fid), dict) else None
-        is_cold_start = (prior is None) or (not bool(prior.get("seeded", True)))
-        seen_list = list(prior.get("seen_ids") or []) if prior else []
-        seen_set = set(seen_list)
-        per_feed_cap = int(feed.get("max_posts_per_run") or default_max_per_run)
+    dir_result: dict[str, Any] = {}
+    admin_action_sent = False
 
-        try:
-            fetched = _fetch_posts_for_feed(
-                feed,
-                seen_set,
-                github_token=github_token,
-                api_getter=api_getter,
-                raw_getter=raw_getter,
-                self_repo=self_repo,
-            )
-        except Exception as exc:  # noqa: BLE001 - isolate feed failure so others still run
-            total_failed += 1
-            err_msg = str(exc)[:240]
-            rows.append({"id": fid, "status": "error", "posted": 0, "error": err_msg})
-            if not dry_run:
-                entry = (
-                    dict(prior)
-                    if prior
-                    else {"seen_ids": [], "last_id": "", "last_title": "", "last_posted_at": "", "seeded": False}
+    try:
+        for feed in selected:
+            fid = str(feed["id"])
+            if fid.lower() in muted_set and not force_post:
+                rows.append({"id": fid, "status": "muted", "posted": 0, "fetched": 0})
+                continue
+            active_checked += 1
+
+            prior = feeds_state.get(fid) if isinstance(feeds_state.get(fid), dict) else None
+            is_cold_start = (prior is None) or (not bool(prior.get("seeded", True)))
+            seen_list = list(prior.get("seen_ids") or []) if prior else []
+            seen_set = set(seen_list)
+            per_feed_cap = int(feed.get("max_posts_per_run") or default_max_per_run)
+
+            try:
+                fetched = _fetch_posts_for_feed(
+                    feed,
+                    seen_set,
+                    github_token=github_token,
+                    api_getter=api_getter,
+                    raw_getter=raw_getter,
+                    self_repo=self_repo,
                 )
-                if prior is None:
-                    entry["seeded"] = False
-                prev_errs = int(entry.get("consecutive_errors") or 0)
-                new_errs = prev_errs + 1
-                prev_alerted = bool(entry.get("error_alerted", False))
-                should_alert = (new_errs >= max(1, int(error_alert_threshold))) and not prev_alerted
-                if should_alert:
-                    error_alerts.append((fid, new_errs, err_msg))
-                entry["last_checked_at"] = utc_now_iso()
-                entry["last_error"] = err_msg
-                entry["consecutive_errors"] = new_errs
-                entry["error_alerted"] = prev_alerted or should_alert
-                feeds_state[fid] = entry
-                state_dirty = True
-            continue
-
-        if _update_directory_item_from_fetched(state, feed, fetched) and not dry_run:
-            state_dirty = True
-
-        all_ids = [p.item_id for p in fetched]
-        ftype = str(feed.get("type") or "").strip()
-        unseen = _select_unseen_posts(ftype, fetched, seen_set)
-        now_iso = utc_now_iso()
-
-        if seed_only or (is_cold_start and not force_post):
-            action_label = "seed-only" if seed_only else "cold-start seeded"
-            total_seeded += 1
-            if fetched:
-                previews.append({"id": fid, "item_id": fetched[0].item_id, "text": fetched[0].text, "mode": action_label})
-            rows.append({"id": fid, "status": action_label, "posted": 0, "fetched": len(fetched)})
-            if not dry_run:
-                feeds_state[fid] = {
-                    "seen_ids": _merge_seen_ids(seen_list, all_ids),
-                    "last_id": fetched[0].item_id if fetched else (prior.get("last_id", "") if prior else ""),
-                    "last_title": fetched[0].title if fetched else (prior.get("last_title", "") if prior else ""),
-                    "last_posted_at": prior.get("last_posted_at", "") if prior else "",
-                    "last_checked_at": now_iso,
-                    "last_error": "",
-                    "consecutive_errors": 0,
-                    "error_alerted": False,
-                    "seeded": True,
-                }
-                state_dirty = True
-            continue
-
-        if force_post:
-            candidates = [fetched[0]] if fetched else []
-            overflow_ids = all_ids[1:]
-        else:
-            remaining_global = max(0, global_max_posts - total_posted)
-            cap = min(per_feed_cap, remaining_global)
-            if ftype == "github_commits" and bool(feed.get("group_commits", True)) and len(unseen) > 1:
-                if cap > 0:
-                    grouped = format_github_commits_group_post(
-                        feed,
-                        unseen,
-                        prev_item_id=str(prior.get("last_id") or "") if prior else "",
-                        maybe_more=(len(unseen) == len(fetched) and len(fetched) >= 15),
-                        self_repo=self_repo,
+            except Exception as exc:  # noqa: BLE001 - isolate feed failure so others still run
+                total_failed += 1
+                err_msg = str(exc)[:240]
+                rows.append({"id": fid, "status": "error", "posted": 0, "error": err_msg})
+                if not dry_run:
+                    entry = (
+                        dict(prior)
+                        if prior
+                        else {"seen_ids": [], "last_id": "", "last_title": "", "last_posted_at": "", "seeded": False}
                     )
-                    candidates = [grouped]
-                    overflow_ids = [p.item_id for p in unseen[1:]]
-                else:
-                    # Global post cap reached by earlier feeds: defer unseen items to the next poll.
-                    candidates = []
-                    overflow_ids = []
-            elif cap == 0 and unseen:
-                # Global post cap reached by earlier feeds: defer unseen items to the next poll.
-                candidates = []
-                overflow_ids = []
-            else:
-                candidates = list(reversed(unseen[:cap]))
-                # Only mark items exceeding per_feed_cap as overflow; items deferred by remaining_global stay unseen.
-                overflow_ids = [p.item_id for p in unseen[per_feed_cap:]] if len(unseen) > per_feed_cap else []
+                    if prior is None:
+                        entry["seeded"] = False
+                    prev_errs = int(entry.get("consecutive_errors") or 0)
+                    new_errs = prev_errs + 1
+                    prev_alerted = bool(entry.get("error_alerted", False))
+                    should_alert = (new_errs >= max(1, int(error_alert_threshold))) and not prev_alerted
+                    if should_alert:
+                        error_alerts.append((fid, new_errs, err_msg))
+                    entry["last_checked_at"] = utc_now_iso()
+                    entry["last_error"] = err_msg
+                    entry["consecutive_errors"] = new_errs
+                    entry["error_alerted"] = prev_alerted or should_alert
+                    feeds_state[fid] = entry
+                    state_dirty = True
+                continue
 
-        if not candidates:
-            status = "cap-reached" if unseen else "up-to-date"
-            rows.append({"id": fid, "status": status, "posted": 0, "fetched": len(fetched)})
-            if not dry_run:
-                if unseen:
-                    # Deferred due to global post cap: preserve prior seen_ids and last_id so items post next poll.
+            if _update_directory_item_from_fetched(state, feed, fetched) and not dry_run:
+                state_dirty = True
+
+            all_ids = [p.item_id for p in fetched]
+            ftype = str(feed.get("type") or "").strip()
+            unseen = _select_unseen_posts(
+                ftype,
+                fetched,
+                seen_set,
+                format_style=str(feed.get("format_style") or ""),
+            )
+            now_iso = utc_now_iso()
+
+            if seed_only or (is_cold_start and not force_post):
+                action_label = "seed-only" if seed_only else "cold-start seeded"
+                total_seeded += 1
+                if fetched:
+                    previews.append({"id": fid, "item_id": fetched[0].item_id, "text": fetched[0].text, "mode": action_label})
+                rows.append({"id": fid, "status": action_label, "posted": 0, "fetched": len(fetched)})
+                if not dry_run:
                     feeds_state[fid] = {
-                        "seen_ids": seen_list,
-                        "last_id": prior.get("last_id", "") if prior else "",
-                        "last_title": prior.get("last_title", "") if prior else "",
-                        "last_posted_at": prior.get("last_posted_at", "") if prior else "",
-                        "last_checked_at": now_iso,
-                        "last_error": "",
-                        "consecutive_errors": 0,
-                        "error_alerted": False,
-                        "seeded": True,
-                    }
-                else:
-                    feeds_state[fid] = {
-                        "seen_ids": _merge_seen_ids(seen_list, overflow_ids),
+                        "seen_ids": _merge_seen_ids(seen_list, all_ids),
                         "last_id": fetched[0].item_id if fetched else (prior.get("last_id", "") if prior else ""),
                         "last_title": fetched[0].title if fetched else (prior.get("last_title", "") if prior else ""),
                         "last_posted_at": prior.get("last_posted_at", "") if prior else "",
@@ -244,124 +207,195 @@ def run_news_feed(
                         "error_alerted": False,
                         "seeded": True,
                     }
-                state_dirty = True
-            continue
+                    state_dirty = True
+                continue
 
-        use_quiet = quiet_active and bool(feed.get("respect_quiet_hours", False)) and not force_post
-        for post in candidates:
-            if use_quiet:
-                post.silent = True
+            if force_post:
+                candidates = [fetched[0]] if fetched else []
+                overflow_ids = all_ids[1:]
+            else:
+                remaining_global = max(0, global_max_posts - total_posted)
+                cap = min(per_feed_cap, remaining_global)
+                if ftype == "github_commits" and bool(feed.get("group_commits", True)) and len(unseen) > 1:
+                    if cap > 0:
+                        grouped = format_github_commits_group_post(
+                            feed,
+                            unseen,
+                            prev_item_id=str(prior.get("last_id") or "") if prior else "",
+                            maybe_more=(len(unseen) == len(fetched) and len(fetched) >= 15),
+                            self_repo=self_repo,
+                        )
+                        candidates = [grouped]
+                        overflow_ids = [p.item_id for p in unseen[1:]]
+                    else:
+                        # Global post cap reached by earlier feeds: defer unseen items to the next poll.
+                        candidates = []
+                        overflow_ids = []
+                elif cap == 0 and unseen:
+                    # Global post cap reached by earlier feeds: defer unseen items to the next poll.
+                    candidates = []
+                    overflow_ids = []
+                else:
+                    # Publish oldest items within per_feed_cap first so newer items deferred by
+                    # remaining_global stay unseen and are delivered on the next poll.
+                    capped = unseen[:per_feed_cap]
+                    candidates = list(reversed(capped))[:cap]
+                    overflow_ids = [p.item_id for p in unseen[per_feed_cap:]] if len(unseen) > per_feed_cap else []
 
-        if dry_run:
+            if not candidates:
+                status = "cap-reached" if unseen else "up-to-date"
+                rows.append({"id": fid, "status": status, "posted": 0, "fetched": len(fetched)})
+                if not dry_run:
+                    if unseen:
+                        # Deferred due to global post cap: preserve prior seen_ids and last_id so items post next poll.
+                        feeds_state[fid] = {
+                            "seen_ids": seen_list,
+                            "last_id": prior.get("last_id", "") if prior else "",
+                            "last_title": prior.get("last_title", "") if prior else "",
+                            "last_posted_at": prior.get("last_posted_at", "") if prior else "",
+                            "last_checked_at": now_iso,
+                            "last_error": "",
+                            "consecutive_errors": 0,
+                            "error_alerted": False,
+                            "seeded": True,
+                        }
+                    else:
+                        feeds_state[fid] = {
+                            "seen_ids": _merge_seen_ids(seen_list, overflow_ids),
+                            "last_id": fetched[0].item_id if fetched else (prior.get("last_id", "") if prior else ""),
+                            "last_title": fetched[0].title if fetched else (prior.get("last_title", "") if prior else ""),
+                            "last_posted_at": prior.get("last_posted_at", "") if prior else "",
+                            "last_checked_at": now_iso,
+                            "last_error": "",
+                            "consecutive_errors": 0,
+                            "error_alerted": False,
+                            "seeded": True,
+                        }
+                    state_dirty = True
+                continue
+
+            use_quiet = quiet_active and bool(feed.get("respect_quiet_hours", False)) and not force_post
             for post in candidates:
-                mode = "dry-run (silent)" if post.silent else "dry-run"
-                previews.append({"id": fid, "item_id": post.item_id, "text": post.text, "mode": mode})
-            rows.append({"id": fid, "status": "dry-run", "posted": len(candidates), "fetched": len(fetched)})
-            total_posted += len(candidates)
-            continue
+                if use_quiet:
+                    post.silent = True
 
-        feed_targets = apply_feed_topic(targets, str(feed.get("topic_id") or ""))
-        posted_ids: list[str] = []
-        last_posted_item: NewsPost | None = None
-        for post in candidates:
-            if total_posted > 0 and post_delay > 0:
-                time.sleep(min(post_delay, 2.0))
-            delivered = send_news_post(
-                bot_token,
-                feed_targets,
-                post,
-                poster=tg_poster,
-                post_delay=post_delay,
-            )
-            if delivered > 0:
-                posted_ids.append(post.item_id)
-                last_posted_item = post
-                total_posted += 1
+            if dry_run:
+                for post in candidates:
+                    mode = "dry-run (silent)" if post.silent else "dry-run"
+                    previews.append({"id": fid, "item_id": post.item_id, "text": post.text, "mode": mode})
+                rows.append({"id": fid, "status": "dry-run", "posted": len(candidates), "fetched": len(fetched)})
+                total_posted += len(candidates)
+                continue
 
-        feed_err = "" if len(posted_ids) == len(candidates) else f"posted {len(posted_ids)}/{len(candidates)}"
-        if feed_err and not posted_ids:
-            total_failed += 1
-            prev_errs = int(prior.get("consecutive_errors") or 0) if prior else 0
-            new_errs = prev_errs + 1
-            prev_alerted = bool(prior.get("error_alerted", False)) if prior else False
-            should_alert = (new_errs >= max(1, int(error_alert_threshold))) and not prev_alerted
-            if should_alert:
-                error_alerts.append((fid, new_errs, feed_err))
-            err_alerted_state = prev_alerted or should_alert
-        else:
-            new_errs = 0
-            err_alerted_state = False
-        rows.append(
-            {
-                "id": fid,
-                "status": "posted" if posted_ids else "send-failed",
-                "posted": len(posted_ids),
-                "fetched": len(fetched),
-                "error": feed_err,
-            }
-        )
-        merged_additions = [*reversed(posted_ids), *overflow_ids] if posted_ids else []
-        feeds_state[fid] = {
-            "seen_ids": _merge_seen_ids(seen_list, merged_additions),
-            "last_id": last_posted_item.item_id if last_posted_item else (prior.get("last_id", "") if prior else ""),
-            "last_title": last_posted_item.title if last_posted_item else (prior.get("last_title", "") if prior else ""),
-            "last_posted_at": now_iso if posted_ids else (prior.get("last_posted_at", "") if prior else ""),
-            "last_checked_at": now_iso,
-            "last_error": feed_err,
-            "consecutive_errors": new_errs,
-            "error_alerted": err_alerted_state,
-            "seeded": True,
-        }
-        state_dirty = True
-        if posted_ids and not force_post and last_posted_item is not None:
-            raw_actions = feed.get("admin_build_actions")
-            if isinstance(raw_actions, list) and raw_actions:
-                actionable_updates.append(
-                    (fid, last_posted_item.title, [str(x).strip() for x in raw_actions if str(x).strip()])
+            feed_targets = apply_feed_topic(targets, str(feed.get("topic_id") or ""))
+            posted_ids: list[str] = []
+            last_posted_item: NewsPost | None = None
+            for post in candidates:
+                if total_posted > 0 and post_delay > 0:
+                    time.sleep(min(post_delay, 2.0))
+                delivered = send_news_post(
+                    bot_token,
+                    feed_targets,
+                    post,
+                    poster=tg_poster,
+                    post_delay=post_delay,
                 )
+                if delivered > 0:
+                    posted_ids.append(post.item_id)
+                    last_posted_item = post
+                    total_posted += 1
+                else:
+                    # Stop immediately so newer items are not marked seen ahead of a failed older item.
+                    break
 
-    dir_result: dict[str, Any] = {}
-    if bool(defaults.get("auto_directory", True)) and not dry_run and not seed_only and state.get("directory_items"):
-        dir_result = sync_tools_directory(
-            feeds=feeds,
-            state=state,
-            defaults=defaults,
-            bot_token=bot_token,
-            targets=targets,
-            repin=False,
-            force_edit=False,
-            dry_run=False,
-            self_repo=self_repo,
-            poster=tg_poster,
-        )
-        if dir_result.get("changed"):
+            feed_err = "" if len(posted_ids) == len(candidates) else f"posted {len(posted_ids)}/{len(candidates)}"
+            if feed_err:
+                total_failed += 1
+                prev_errs = int(prior.get("consecutive_errors") or 0) if prior else 0
+                new_errs = prev_errs + 1
+                prev_alerted = bool(prior.get("error_alerted", False)) if prior else False
+                should_alert = (new_errs >= max(1, int(error_alert_threshold))) and not prev_alerted
+                if should_alert:
+                    error_alerts.append((fid, new_errs, feed_err))
+                err_alerted_state = prev_alerted or should_alert
+            else:
+                new_errs = 0
+                err_alerted_state = False
+            row_status = "partial-send" if (posted_ids and feed_err) else ("posted" if posted_ids else "send-failed")
+            rows.append(
+                {
+                    "id": fid,
+                    "status": row_status,
+                    "posted": len(posted_ids),
+                    "fetched": len(fetched),
+                    "error": feed_err,
+                }
+            )
+            merged_additions = [*reversed(posted_ids), *overflow_ids] if posted_ids else []
+            feeds_state[fid] = {
+                "seen_ids": _merge_seen_ids(seen_list, merged_additions),
+                "last_id": last_posted_item.item_id if last_posted_item else (prior.get("last_id", "") if prior else ""),
+                "last_title": last_posted_item.title if last_posted_item else (prior.get("last_title", "") if prior else ""),
+                "last_posted_at": now_iso if posted_ids else (prior.get("last_posted_at", "") if prior else ""),
+                "last_checked_at": now_iso,
+                "last_error": feed_err,
+                "consecutive_errors": new_errs,
+                "error_alerted": err_alerted_state,
+                "seeded": True,
+            }
             state_dirty = True
+            if posted_ids:
+                _checkpoint_state()
+                if not force_post and last_posted_item is not None:
+                    raw_actions = feed.get("admin_build_actions")
+                    if isinstance(raw_actions, list) and raw_actions:
+                        actionable_updates.append(
+                            (fid, last_posted_item.title, [str(x).strip() for x in raw_actions if str(x).strip()])
+                        )
 
-    admin_action_sent = False
-    if not dry_run and not seed_only and str(admin_chat_id or "").strip() and str(bot_token or "").strip():
-        if error_alerts:
-            alert_lines = ["<b>News Feed Error Alert</b>", ""]
-            for efid, ecount, emsg in error_alerts:
-                alert_lines.append(f"- <code>{esc_text(efid)}</code> ({ecount}x): {esc_text(emsg[:120])}")
-            _send_admin_dm_html(bot_token, admin_chat_id, "\n".join(alert_lines), poster=tg_poster)
-        built_action = build_admin_action_message(actionable_updates, self_repo=self_repo)
-        if built_action is not None:
-            act_text, act_markup = built_action
-            admin_action_sent = _send_admin_dm_html(
-                bot_token,
-                admin_chat_id,
-                act_text,
-                reply_markup=act_markup,
+        if bool(defaults.get("auto_directory", True)) and not dry_run and not seed_only and state.get("directory_items"):
+            dir_result = sync_tools_directory(
+                feeds=feeds,
+                state=state,
+                defaults=defaults,
+                bot_token=bot_token,
+                targets=targets,
+                repin=False,
+                force_edit=False,
+                dry_run=False,
+                self_repo=self_repo,
                 poster=tg_poster,
-            ) > 0
+            )
+            if dir_result.get("changed"):
+                state_dirty = True
+                _checkpoint_state()
 
-    if state_dirty and not dry_run:
-        state_store.save(state)
+        if not dry_run and not seed_only and str(admin_chat_id or "").strip() and str(bot_token or "").strip():
+            if error_alerts:
+                alert_lines = ["<b>News Feed Error Alert</b>", ""]
+                for efid, ecount, emsg in error_alerts[:MAX_ADMIN_ALERT_LINES]:
+                    alert_lines.append(f"- <code>{esc_text(efid)}</code> ({ecount}x): {esc_text(emsg[:120])}")
+                if len(error_alerts) > MAX_ADMIN_ALERT_LINES:
+                    alert_lines.append(f"... and {len(error_alerts) - MAX_ADMIN_ALERT_LINES} more")
+                _send_admin_dm_html(bot_token, admin_chat_id, "\n".join(alert_lines), poster=tg_poster)
+            built_action = build_admin_action_message(actionable_updates, self_repo=self_repo)
+            if built_action is not None:
+                act_text, act_markup = built_action
+                admin_action_sent = _send_admin_dm_html(
+                    bot_token,
+                    admin_chat_id,
+                    act_text,
+                    reply_markup=act_markup,
+                    poster=tg_poster,
+                ) > 0
+    finally:
+        _checkpoint_state()
 
     return {
         "action": "poll",
         "skipped_unconfigured": False,
         "checked": len(selected),
+        "active_checked": active_checked,
         "posted": total_posted,
         "seeded": total_seeded,
         "failed": total_failed,
@@ -427,6 +461,8 @@ def run_directory_action(
         self_repo=self_repo,
         poster=tg_poster,
     )
+    if not dry_run and targets and int(dir_res.get("updated", 0)) == 0 and int(dir_res.get("skipped", 0)) == 0:
+        failed += 1
     if not dry_run and (state.get("directory_items") or dir_res.get("changed")):
         state_store.save(state)
 
@@ -693,7 +729,8 @@ def main(argv: list[str] | None = None) -> int:
         f"News feed finished: action={result.get('action', 'poll')} checked={result['checked']} "
         f"posted={result['posted']} seeded={result['seeded']} failed={result['failed']}"
     )
-    if result["checked"] > 0 and result["failed"] >= result["checked"]:
+    effective_checked = int(result.get("active_checked", result["checked"]))
+    if effective_checked > 0 and result["failed"] >= effective_checked:
         print("::error::All selected news feeds failed.", file=sys.stderr)
         return 1
     return 0

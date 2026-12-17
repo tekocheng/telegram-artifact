@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import http.client
+import io
 import json
 import os
 import re
@@ -13,12 +15,16 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import gh_http  # noqa: E402
+import news.runner as news_runner  # noqa: E402
 import news_feed as nf  # noqa: E402
 import validate as validate_mod  # noqa: E402
 
@@ -1710,6 +1716,605 @@ class TestNewsFeedBotWorker(unittest.TestCase):
             self.assertEqual(len(tg_msgs), 2)
             self.assertTrue(any("Token Expiry Alert" in m for m in tg_msgs))
             self.assertTrue(any("Worker Cron dispatch failed" in m for m in tg_msgs))
+
+
+class TestAuditHardeningFixes(unittest.TestCase):
+    def test_gh_http_redirect_ssrf_cap_truncate_and_telegram_json(self) -> None:
+        handler = gh_http._SafeRedirectHandler()
+        orig_req = urllib.request.Request(
+            "https://api.github.com/repos/o/r",
+            headers={"Authorization": "Bearer secret-tok", "Cookie": "sid=abc", "Accept": "application/json"},
+        )
+        # Cross-origin redirect strips Authorization and Cookie.
+        cross_req = handler.redirect_request(
+            orig_req,
+            None,
+            302,
+            "Found",
+            {},
+            "https://objects.githubusercontent.com/file.bin",
+        )
+        self.assertIsNotNone(cross_req)
+        assert cross_req is not None
+        all_hdrs_lower = {k.lower() for k in {**cross_req.headers, **cross_req.unredirected_hdrs}}
+        self.assertNotIn("authorization", all_hdrs_lower)
+        self.assertNotIn("cookie", all_hdrs_lower)
+        self.assertIn("accept", all_hdrs_lower)
+
+        # Same-origin redirect keeps Authorization.
+        same_req = handler.redirect_request(
+            orig_req,
+            None,
+            302,
+            "Found",
+            {},
+            "https://api.github.com/repos/o/r2",
+        )
+        self.assertIsNotNone(same_req)
+        assert same_req is not None
+        same_hdrs_lower = {k.lower() for k in {**same_req.headers, **same_req.unredirected_hdrs}}
+        self.assertIn("authorization", same_hdrs_lower)
+
+        # Redirects to loopback/private/link-local/non-http targets are blocked.
+        for bad_target in (
+            "http://127.0.0.1/admin",
+            "http://localhost:8080/x",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5/internal",
+            "http://[::1]/loop",
+            "file:///etc/passwd",
+        ):
+            with self.assertRaises(urllib.error.URLError):
+                handler.redirect_request(orig_req, None, 302, "Found", {}, bad_target)
+
+        # http_get_bytes enforces max_bytes read cap.
+        class _FakeResp:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def read(self, amt: int = -1) -> bytes:
+                return self._payload if amt < 0 else self._payload[:amt]
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResp(b"x" * 100)):
+            self.assertEqual(gh_http.http_get_bytes("https://example.org/ok", max_bytes=100), b"x" * 100)
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResp(b"x" * 101)):
+            with self.assertRaisesRegex(ValueError, "exceeded 100 bytes"):
+                gh_http.http_get_bytes("https://example.org/too-big", max_bytes=100)
+
+        # M59: _truncate_html_utf16 produces strictly balanced HTML <= max_units even on nested cuts.
+        nested = "<b><i>hi</i><u>" + ("x" * 80) + "</u></b>"
+        for limit in (5, 10, 14, 18, 22, 26, 32):
+            cut = gh_http._truncate_html_utf16(nested, limit)
+            self.assertLessEqual(nf.utf16_len(cut), limit, f"limit={limit}: {cut!r}")
+            self.assertEqual(gh_http._closing_tags_for(cut), "", f"unbalanced HTML at limit={limit}: {cut!r}")
+
+        # Surrogate pair handling (non-BMP char takes 2 UTF-16 code units).
+        surrogate_html = "<b>" + ("\U0001D54F" * 20) + "</b>"
+        cut_sur = gh_http._truncate_html_utf16(surrogate_html, 15)
+        self.assertLessEqual(nf.utf16_len(cut_sur), 15)
+        self.assertEqual(gh_http._closing_tags_for(cut_sur), "")
+
+        # L78: _retry_delay parses Telegram JSON parameters.retry_after on HTTP 429.
+        err_429 = urllib.error.HTTPError(
+            "https://api.telegram.org/bot123/sendMessage",
+            429,
+            "Too Many Requests",
+            {},
+            io.BytesIO(json.dumps({"ok": False, "error_code": 429, "parameters": {"retry_after": 7}}).encode("utf-8")),
+        )
+        try:
+            self.assertEqual(gh_http._retry_delay(1, 1.5, err_429), 7.0)
+        finally:
+            err_429.close()
+
+        # L78: send_telegram_text verifies ok is True on 2xx responses.
+        class _FakeTgResp:
+            status = 200
+
+            def __init__(self, body: bytes) -> None:
+                self._body = body
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self) -> "_FakeTgResp":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        with mock.patch.dict(os.environ, {"TELEGRAM_ADMIN_CHAT_ID": ""}, clear=False), \
+             mock.patch("urllib.request.urlopen", return_value=_FakeTgResp(b'{"ok": false, "description": "Bad Request"}')):
+            self.assertEqual(gh_http.send_telegram_text("123:tok", "@chan", "hello", retries=1), 0)
+        with mock.patch.dict(os.environ, {"TELEGRAM_ADMIN_CHAT_ID": ""}, clear=False), \
+             mock.patch("urllib.request.urlopen", return_value=_FakeTgResp(b'{"ok": true, "result": {"message_id": 1}}')):
+            self.assertEqual(gh_http.send_telegram_text("123:tok", "@chan", "hello", retries=1), 1)
+
+    def test_safe_url_ssrf_strip_html_and_img_extraction(self) -> None:
+        # M61: safe_url rejects SSRF targets, control chars, userinfo, and bad schemes.
+        self.assertEqual(nf.safe_url("https://www.kernel.org/pub/linux.tar.xz"), "https://www.kernel.org/pub/linux.tar.xz")
+        for bad in (
+            "https://example.org/a\r\nX-Injected: 1",
+            "https://example.org/a\x00b",
+            "https://example.org/a\x7fb",
+            "https://user:pass@example.org/x",
+            "https://user@example.org/x",
+            "ftp://example.org/file",
+            "javascript:alert(1)",
+            "http://127.0.0.1/secret",
+            "http://localhost/secret",
+            "http://sub.localhost/secret",
+            "http://10.0.0.1/secret",
+            "http://192.168.1.1/secret",
+            "http://172.16.0.1/secret",
+            "http://169.254.169.254/latest",
+            "http://[::1]/secret",
+            "http://[fe80::1]/secret",
+            "http://2130706433/secret",
+            "http://0x7f000001/secret",
+            "http://0177.0.0.1/secret",
+        ):
+            self.assertEqual(nf.safe_url(bad), "", f"Expected safe_url to reject {bad!r}")
+
+        # M60: _strip_html preserves escaped technical tokens like <linux/sched.h>.
+        raw = "<p>Fix &lt;linux/sched.h&gt; include</p><script>evil()</script><style>a{}</style>"
+        self.assertEqual(nf._strip_html(raw), "Fix <linux/sched.h> include")
+
+        # M61: _extract_img_from_html requires whitespace before src= and checks IMAGE_EXT_RE.
+        self.assertEqual(nf._extract_img_from_html('<img data-src="https://example.org/a.jpg">'), "")
+        self.assertEqual(nf._extract_img_from_html('<img src="https://example.org/tracker.php">'), "")
+        self.assertEqual(nf._extract_img_from_html('<img src="http://127.0.0.1/local.png">'), "")
+        self.assertEqual(
+            nf._extract_img_from_html('<img data-src="https://example.org/a.jpg" src="https://example.org/real.webp">'),
+            "https://example.org/real.webp",
+        )
+
+    def test_rss_cap_30_keyword_spaces_atom_title_thumbnail_and_break(self) -> None:
+        # H27: RSS > 30 items capped at MAX_SEEN_IDS (30).
+        items_xml = "\n".join(
+            f"<item><title>Linux item #{i}</title><guid>g-{i}</guid><link>https://example.org/{i}</link></item>"
+            for i in range(45)
+        )
+        big_rss = f'<?xml version="1.0"?><rss version="2.0"><channel>{items_xml}</channel></rss>'.encode("utf-8")
+        feed = {"id": "big-rss", "type": "rss", "url": "https://example.org/rss", "title": "Big", "enabled": True}
+        posts = nf.fetch_rss_posts(feed, raw_getter=lambda u, headers=None: big_rss)
+        self.assertEqual(len(posts), nf.MAX_SEEN_IDS)
+
+        # L79: Preserve leading/trailing spaces in include_keywords / exclude_keywords.
+        kw_rss = b"""<?xml version="1.0"?><rss version="2.0"><channel>
+          <item><title>Linuxoid distro review</title><guid>linuxoid-1</guid><link>https://example.org/1</link></item>
+          <item><title>SELinux policy update</title><guid>selinux-1</guid><link>https://example.org/2</link></item>
+          <item><title>New Linux 6.12 released</title><guid>linux-1</guid><link>https://example.org/3</link></item>
+        </channel></rss>"""
+        kw_feed = {
+            "id": "kw-rss",
+            "type": "rss",
+            "url": "https://example.org/rss",
+            "title": "KW",
+            "enabled": True,
+            "include_keywords": [" linux "],
+        }
+        kw_posts = nf.fetch_rss_posts(kw_feed, raw_getter=lambda u, headers=None: kw_rss)
+        self.assertEqual([p.item_id for p in kw_posts], ["rss:linux-1"])
+        kw_trail_feed = {**kw_feed, "include_keywords": ["linux "]}
+        kw_trail_posts = nf.fetch_rss_posts(kw_trail_feed, raw_getter=lambda u, headers=None: kw_rss)
+        self.assertNotIn("rss:linuxoid-1", [p.item_id for p in kw_trail_posts])
+        self.assertIn("rss:linux-1", [p.item_id for p in kw_trail_posts])
+
+        # M60 + M61: Atom XHTML title via itertext() and media:thumbnail IMAGE_EXT_RE check.
+        atom_xhtml = b"""<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+          <entry>
+            <id>atom-1</id>
+            <title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">Linux <b>6.12</b> LTS</div></title>
+            <link rel="alternate" href="https://example.org/a1" />
+            <media:thumbnail url="https://example.org/not-an-image.php" />
+            <summary>Summary text</summary>
+          </entry>
+        </feed>"""
+        entries = nf._parse_rss_entries(atom_xhtml)
+        self.assertEqual(entries[0]["title"], "Linux 6.12 LTS")
+        self.assertEqual(entries[0]["image_url"], "")
+
+        # H27: Chronological RSS breaks on first seen item; kernel_org still scans all.
+        sample_posts = [
+            nf.NewsPost(feed_id="f", item_id="rss:3", title="3", text="3"),
+            nf.NewsPost(feed_id="f", item_id="rss:2", title="2", text="2"),
+            nf.NewsPost(feed_id="f", item_id="rss:1", title="1", text="1"),
+        ]
+        self.assertEqual([p.item_id for p in nf._select_unseen_posts("rss", sample_posts, {"rss:2"})], ["rss:3"])
+        self.assertEqual(
+            [p.item_id for p in nf._select_unseen_posts("rss", sample_posts, {"rss:2"}, format_style="kernel_org")],
+            ["rss:3", "rss:1"],
+        )
+
+    def test_out_of_order_github_actions_and_releases_sorted_descending(self) -> None:
+        # H28: github_actions sorted by updated_at descending.
+        ci_feed = {"id": "ci", "type": "github_actions", "repo": "o/r", "title": "CI", "enabled": True}
+        runs_payload = {
+            "workflow_runs": [
+                {"id": 200, "conclusion": "success", "head_branch": "main", "created_at": "2026-12-16T10:00:00Z", "updated_at": "2026-12-16T10:05:00Z"},
+                {"id": 199, "conclusion": "success", "head_branch": "main", "created_at": "2026-12-16T09:50:00Z", "updated_at": "2026-12-16T10:25:00Z"},
+            ]
+        }
+
+        def get_ci(url: str, headers=None) -> bytes:
+            if "/artifacts" in url:
+                return json.dumps({"artifacts": []}).encode("utf-8")
+            return json.dumps(runs_payload).encode("utf-8")
+
+        ci_posts = nf.fetch_github_actions_posts(ci_feed, set(), getter=get_ci)
+        self.assertEqual([p.item_id for p in ci_posts], ["run:199", "run:200"])
+
+        # H28: github_release sorted by published_at descending.
+        rel_feed = {"id": "rel", "type": "github_release", "repo": "o/r", "title": "Rel", "enabled": True}
+        rels_payload = [
+            {"tag_name": "v1.0", "draft": False, "prerelease": False, "published_at": "2026-12-14T00:00:00Z", "assets": []},
+            {"tag_name": "v2.0", "draft": False, "prerelease": False, "published_at": "2026-12-16T00:00:00Z", "assets": []},
+            {"tag_name": "v1.5", "draft": False, "prerelease": False, "published_at": "2026-12-15T00:00:00Z", "assets": []},
+        ]
+        rel_posts = nf.fetch_github_release_posts(rel_feed, getter=lambda u, headers=None: json.dumps(rels_payload).encode("utf-8"))
+        self.assertEqual([p.item_id for p in rel_posts], ["rel:v2.0", "rel:v1.5", "rel:v1.0"])
+
+    def test_partial_global_cap_partial_delivery_break_checkpoint_and_active_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cfg_path = tmp / "feeds.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "defaults": {"max_posts_per_run": 2, "auto_directory": False},
+                        "feeds": [
+                            {"id": "f1", "type": "github_release", "repo": "o/f1", "title": "F1", "enabled": True},
+                            {"id": "f2", "type": "github_release", "repo": "o/f2", "title": "F2", "enabled": True},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            store = nf.FileStateStore(tmp / "state.json")
+            store.save({"v": 1, "feeds": {"f1": {"seen_ids": ["rel:v1"], "last_id": "rel:v1", "seeded": True}}})
+
+            rels_f1 = [
+                {"tag_name": "v4", "draft": False, "prerelease": False, "published_at": "2026-12-16T04:00:00Z", "html_url": "https://example.org/v4", "assets": []},
+                {"tag_name": "v3", "draft": False, "prerelease": False, "published_at": "2026-12-16T03:00:00Z", "html_url": "https://example.org/v3", "assets": []},
+                {"tag_name": "v2", "draft": False, "prerelease": False, "published_at": "2026-12-16T02:00:00Z", "html_url": "https://example.org/v2", "assets": []},
+                {"tag_name": "v1", "draft": False, "prerelease": False, "published_at": "2026-12-16T01:00:00Z", "html_url": "https://example.org/v1", "assets": []},
+            ]
+            posted_texts: list[str] = []
+
+            def ok_tg(url: str, payload: dict[str, Any]) -> dict[str, Any]:
+                posted_texts.append(str(payload.get("text", "")))
+                return {"ok": True, "result": {"message_id": len(posted_texts)}}
+
+            # H25: remaining_global=1 < per_feed_cap=2 posts v3 (oldest of unseen[:2]) first and leaves v4 unseen!
+            r1 = nf.run_news_feed(
+                config_path=cfg_path,
+                state_store=store,
+                feed_filter="f1",
+                bot_token="123:TOK",
+                targets=[("@chan", "")],
+                global_max_posts=1,
+                post_delay=0,
+                api_getter=lambda u, headers=None: json.dumps(rels_f1).encode("utf-8"),
+                tg_poster=ok_tg,
+            )
+            self.assertEqual(r1["posted"], 1)
+            self.assertIn(">v3<", posted_texts[0])
+            st1 = store.load()["feeds"]["f1"]
+            self.assertIn("rel:v3", st1["seen_ids"])
+            self.assertNotIn("rel:v4", st1["seen_ids"])
+
+            # Next poll picks up deferred v4 cleanly.
+            r2 = nf.run_news_feed(
+                config_path=cfg_path,
+                state_store=store,
+                feed_filter="f1",
+                bot_token="123:TOK",
+                targets=[("@chan", "")],
+                global_max_posts=2,
+                post_delay=0,
+                api_getter=lambda u, headers=None: json.dumps(rels_f1).encode("utf-8"),
+                tg_poster=ok_tg,
+            )
+            self.assertEqual(r2["posted"], 1)
+            self.assertIn(">v4<", posted_texts[1])
+
+            # H26: Partial delivery failure breaks loop and increments consecutive_errors instead of resetting to 0.
+            store_h26 = nf.FileStateStore(tmp / "state_h26.json")
+            store_h26.save({"v": 1, "feeds": {"f1": {"seen_ids": ["rel:v1"], "last_id": "rel:v1", "seeded": True, "consecutive_errors": 1}}})
+            rels_pair = [
+                {"tag_name": "v3", "draft": False, "prerelease": False, "published_at": "2026-12-16T03:00:00Z", "html_url": "https://example.org/v3", "assets": []},
+                {"tag_name": "v2", "draft": False, "prerelease": False, "published_at": "2026-12-16T02:00:00Z", "html_url": "https://example.org/v2", "assets": []},
+                {"tag_name": "v1", "draft": False, "prerelease": False, "published_at": "2026-12-16T01:00:00Z", "html_url": "https://example.org/v1", "assets": []},
+            ]
+            # Fail on first candidate -> must break immediately without attempting second candidate!
+            attempts_first_fail: list[str] = []
+
+            def fail_first_tg(url: str, payload: dict[str, Any]) -> dict[str, Any]:
+                attempts_first_fail.append(str(payload.get("text", "")))
+                raise RuntimeError("tg fail")
+
+            r_fail1 = nf.run_news_feed(
+                config_path=cfg_path,
+                state_store=store_h26,
+                feed_filter="f1",
+                bot_token="123:TOK",
+                targets=[("@chan", "")],
+                post_delay=0,
+                api_getter=lambda u, headers=None: json.dumps(rels_pair).encode("utf-8"),
+                tg_poster=fail_first_tg,
+            )
+            self.assertEqual(len(attempts_first_fail), 1)
+            self.assertIn(">v2<", attempts_first_fail[0])
+            self.assertEqual(r_fail1["failed"], 1)
+            self.assertEqual(store_h26.load()["feeds"]["f1"]["consecutive_errors"], 2)
+
+            # Succeed on v2, fail on v3 -> partial-send records v2, leaves v3 unseen, increments consecutive_errors!
+            call_num = {"n": 0}
+
+            def fail_second_tg(url: str, payload: dict[str, Any]) -> dict[str, Any]:
+                call_num["n"] += 1
+                if call_num["n"] == 2:
+                    raise RuntimeError("tg fail second")
+                return {"ok": True, "result": {"message_id": 1}}
+
+            r_part = nf.run_news_feed(
+                config_path=cfg_path,
+                state_store=store_h26,
+                feed_filter="f1",
+                bot_token="123:TOK",
+                targets=[("@chan", "")],
+                post_delay=0,
+                api_getter=lambda u, headers=None: json.dumps(rels_pair).encode("utf-8"),
+                tg_poster=fail_second_tg,
+            )
+            self.assertEqual(r_part["failed"], 1)
+            self.assertEqual(r_part["rows"][0]["status"], "partial-send")
+            st_part = store_h26.load()["feeds"]["f1"]
+            self.assertIn("rel:v2", st_part["seen_ids"])
+            self.assertNotIn("rel:v3", st_part["seen_ids"])
+            self.assertEqual(st_part["consecutive_errors"], 3)
+
+            # H29: Incremental state checkpointing persists f1's delivered seen_id even if f2 aborts abruptly.
+            store_h29 = nf.FileStateStore(tmp / "state_h29.json")
+            store_h29.save(
+                {
+                    "v": 1,
+                    "feeds": {
+                        "f1": {"seen_ids": ["rel:v1"], "seeded": True},
+                        "f2": {"seen_ids": ["rel:v1"], "seeded": True},
+                    },
+                }
+            )
+            save_calls: list[list[str]] = []
+            orig_save = store_h29.save
+
+            def tracking_save(st: dict[str, Any]) -> None:
+                save_calls.append(list((st.get("feeds") or {}).get("f1", {}).get("seen_ids") or []))
+                orig_save(st)
+
+            def abort_on_f2(url: str, headers=None) -> bytes:
+                if "o/f2" in url:
+                    raise KeyboardInterrupt("simulated runner kill")
+                return json.dumps([rels_pair[1], rels_pair[2]]).encode("utf-8")
+
+            with mock.patch.object(store_h29, "save", side_effect=tracking_save):
+                with self.assertRaises(KeyboardInterrupt):
+                    nf.run_news_feed(
+                        config_path=cfg_path,
+                        state_store=store_h29,
+                        bot_token="123:TOK",
+                        targets=[("@chan", "")],
+                        post_delay=0,
+                        api_getter=abort_on_f2,
+                        tg_poster=ok_tg,
+                    )
+            self.assertGreaterEqual(len(save_calls), 1)
+            self.assertIn("rel:v2", store_h29.load()["feeds"]["f1"]["seen_ids"])
+
+            # M64: Muted feed does not mask all-active-feeds failure in main(), and directory sync failure increments failed.
+            store_m64 = nf.FileStateStore(tmp / "state_m64.json")
+            store_m64.save({"v": 1, "muted_feeds": ["f1"], "feeds": {"f2": {"seen_ids": ["rel:v1"], "seeded": True}}})
+            with mock.patch.dict(
+                os.environ,
+                {"TELEGRAM_BOT_TOKEN": "123:TOK", "TELEGRAM_NEWS_CHAT_ID": "@chan"},
+                clear=False,
+            ), mock.patch.object(news_runner, "_fetch_posts_for_feed", side_effect=RuntimeError("boom")):
+                rc = nf.main(["--config", str(cfg_path), "--state-file", str(tmp / "state_m64.json")])
+            self.assertEqual(rc, 1)
+
+            cfg_dir = tmp / "dir_feeds.json"
+            cfg_dir.write_text(
+                json.dumps(
+                    {
+                        "defaults": {"auto_directory": True},
+                        "feeds": [{"id": "f1", "type": "github_release", "repo": "o/f1", "title": "F1", "enabled": True, "directory": True}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            dir_res = nf.run_directory_action(
+                config_path=cfg_dir,
+                state_store=nf.FileStateStore(tmp / "state_dir.json"),
+                bot_token="123:TOK",
+                targets=[("@chan", "")],
+                api_getter=lambda u, headers=None: json.dumps([rels_pair[1]]).encode("utf-8"),
+                tg_poster=lambda u, p: (_ for _ in ()).throw(RuntimeError("tg down")),
+            )
+            self.assertEqual(dir_res["failed"], 1)
+
+    def test_github_release_state_store_retries_and_m65_bounds(self) -> None:
+        # H29: GitHubReleaseStateStore._gh_request retries 429, 503, and HTTPException, but fails fast on 404.
+        store = nf.GitHubReleaseStateStore("o/r", "ghp_tok")
+        attempts = {"n": 0}
+
+        class _OkResp:
+            def read(self) -> bytes:
+                return b'{"id": 42}'
+
+            def __enter__(self) -> "_OkResp":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        def flaky_urlopen(req, timeout=25):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "1"}, io.BytesIO(b""))
+            if attempts["n"] == 2:
+                raise http.client.RemoteDisconnected("peer reset")
+            return _OkResp()
+
+        with mock.patch("urllib.request.urlopen", side_effect=flaky_urlopen), mock.patch("time.sleep") as sleep_mock:
+            res = store._gh_request("/repos/o/r/releases", retries=3, backoff=0.1)
+        self.assertEqual(res, {"id": 42})
+        self.assertEqual(attempts["n"], 3)
+        self.assertEqual(sleep_mock.call_count, 2)
+
+        def not_found_urlopen(req, timeout=25):
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+        with mock.patch("urllib.request.urlopen", side_effect=not_found_urlopen) as nf_mock, mock.patch("time.sleep"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                store._gh_request("/repos/o/r/releases/1", retries=3, backoff=0.1)
+            ctx.exception.close()
+        self.assertEqual(nf_mock.call_count, 1)
+
+        # M65: Length caps, stale feed pruning, corrupt state rejection, and 125k char limit.
+        norm = nf.normalize_state(
+            {
+                "feeds": {
+                    "keep": {"seen_ids": ["x" * 500], "last_id": "y" * 500, "last_title": "t" * 500},
+                    "stale": {"seen_ids": ["old"]},
+                },
+                "muted_feeds": ["keep", "stale"],
+                "directory_items": {"keep": {"title": "K", "version": "1"}, "stale": {"title": "S", "version": "1"}},
+            },
+            active_feed_ids={"keep"},
+        )
+        self.assertEqual(list(norm["feeds"].keys()), ["keep"])
+        self.assertEqual(len(norm["feeds"]["keep"]["seen_ids"][0]), 256)
+        self.assertEqual(len(norm["feeds"]["keep"]["last_title"]), 256)
+        self.assertEqual(norm["muted_feeds"], ["keep"])
+        self.assertEqual(list(norm["directory_items"].keys()), ["keep"])
+
+        with self.assertRaisesRegex(ValueError, "Corrupt"):
+            nf.parse_state_body("<!-- telegram-news-state:{not-json -->")
+
+        huge_state = {
+            "feeds": {
+                f"feed-{i}": {"seen_ids": [f"id-{i}-{j}-" + ("a" * 200) for j in range(30)]}
+                for i in range(40)
+            }
+        }
+        with self.assertRaisesRegex(ValueError, "125000"):
+            nf.render_state_body(huge_state)
+
+    def test_delivery_retry_after_ceiling_http_exception_and_html_truncation(self) -> None:
+        # M62: retry_after <= 120s sleeps and retries; > 120s fails fast without sleeping; HTTPException retries.
+        calls = {"n": 0}
+
+        def poster_429_ok(url: str, payload: dict[str, Any]) -> dict[str, Any]:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {"ok": False, "error_code": 429, "parameters": {"retry_after": 45}, "description": "Too Many Requests"}
+            return {"ok": True, "result": {"message_id": 1}}
+
+        with mock.patch("time.sleep") as sleep_mock:
+            res = nf._telegram_api_post("123:tok", "sendMessage", {"chat_id": "1", "text": "hi"}, poster=poster_429_ok)
+        self.assertTrue(res["ok"])
+        sleep_mock.assert_called_once_with(46)
+
+        calls_fast = {"n": 0}
+
+        def poster_429_ceiling(url: str, payload: dict[str, Any]) -> dict[str, Any]:
+            calls_fast["n"] += 1
+            return {"ok": False, "error_code": 429, "parameters": {"retry_after": 180}, "description": "Too Many Requests"}
+
+        with mock.patch("time.sleep") as sleep_mock:
+            with self.assertRaisesRegex(RuntimeError, "120s ceiling"):
+                nf._telegram_api_post("123:tok", "sendMessage", {"chat_id": "1", "text": "hi"}, poster=poster_429_ceiling)
+        self.assertEqual(calls_fast["n"], 1)
+        sleep_mock.assert_not_called()
+
+        calls_http = {"n": 0}
+
+        def poster_http_exc(url: str, payload: dict[str, Any]) -> dict[str, Any]:
+            calls_http["n"] += 1
+            if calls_http["n"] == 1:
+                raise http.client.RemoteDisconnected("closed")
+            return {"ok": True, "result": {"message_id": 2}}
+
+        with mock.patch("time.sleep"):
+            res_http = nf._telegram_api_post("123:tok", "sendMessage", {"chat_id": "1", "text": "hi"}, poster=poster_http_exc)
+        self.assertTrue(res_http["ok"])
+        self.assertEqual(calls_http["n"], 2)
+
+        # M63: Long admin action list capped with "... and N more" and admin DM HTML truncated safely.
+        many_updates = [(f"feed-{i}", f"Headline #{i}", ["check-updates"]) for i in range(20)]
+        built = nf.build_admin_action_message(many_updates)
+        self.assertIsNotNone(built)
+        assert built is not None
+        self.assertIn("... and 5 more", built[0])
+
+        captured: list[dict[str, Any]] = []
+        long_dm = "<b>Alert</b>\n" + ("<code>item</code>\n" * 600)
+        nf._send_admin_dm_html("123:tok", "999", long_dm, poster=lambda u, p: (captured.append(p) or {"ok": True}))
+        self.assertEqual(len(captured), 1)
+        self.assertLessEqual(nf.utf16_len(captured[0]["text"]), 4096)
+        self.assertEqual(gh_http._closing_tags_for(captured[0]["text"]), "")
+
+    def test_validators_m67_l80_and_state_backup_workflow(self) -> None:
+        # M67: validate include_prerelease, highlight_apk, and format_style.
+        with tempfile.TemporaryDirectory() as td:
+            bad = Path(td) / "bad.json"
+            cfg = json.loads((ROOT / "config" / "news-feeds.json").read_text(encoding="utf-8"))
+            for field in ("include_prerelease", "highlight_apk"):
+                c = copy.deepcopy(cfg)
+                c["feeds"][0][field] = "true"
+                bad.write_text(json.dumps(c), encoding="utf-8")
+                with self.assertRaisesRegex(validate_mod.ValidationError, field):
+                    validate_mod.validate_news_feeds(bad)
+            c_style = copy.deepcopy(cfg)
+            c_style["feeds"][0]["format_style"] = "invalid_style"
+            bad.write_text(json.dumps(c_style), encoding="utf-8")
+            with self.assertRaisesRegex(validate_mod.ValidationError, "format_style"):
+                validate_mod.validate_news_feeds(bad)
+
+        # L80: section_inputs allows hyphens & inline comments; workflow_choice_options strips quotes & comments.
+        sample_wf = (
+            "on:\n"
+            "  workflow_dispatch: # manual\n"
+            "    inputs: # args\n"
+            "      my-flag: # hyphenated\n"
+            "        type: choice # pick one\n"
+            "        options: # list\n"
+            "          - \"opt-a\" # first\n"
+            "          - 'opt-b'\n"
+            "          - opt-c # third\n"
+        )
+        self.assertEqual(validate_mod.section_inputs(sample_wf, "workflow_dispatch", "sample.yml"), ["my-flag"])
+        self.assertEqual(validate_mod.workflow_choice_options(sample_wf, "my-flag"), ["opt-a", "opt-b", "opt-c"])
+
+        # H8/H21: Companion state-backup.yml in telegram-artifact.
+        sb_path = ROOT / ".github" / "workflows" / "state-backup.yml"
+        self.assertTrue(sb_path.is_file())
+        sb_txt = sb_path.read_text(encoding="utf-8")
+        self.assertIn("schedule:", sb_txt)
+        self.assertIn("workflow_dispatch:", sb_txt)
+        self.assertIn("group: telegram-news-feed", sb_txt)
+        self.assertIn("config/news-feeds.json", sb_txt)
+        self.assertIsNone(EMOJI_RE.search(sb_txt))
+        sb_inputs = set(validate_mod.section_inputs(sb_txt, "workflow_dispatch", "state-backup.yml"))
+        self.assertTrue({"action", "backup_run_id", "scope", "dry_run"}.issubset(sb_inputs))
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 > **Language:** **English** | [Bahasa Indonesia](README.id.md)
 
-Standalone public repository for the **Telegram Admin Bot (Cloudflare Worker)** and **Automated Telegram News Feed Engine** serving [`tekocheng/kernel-builder`](https://github.com/tekocheng/kernel-builder) and [`tekocheng/kernelab`](https://github.com/tekocheng/kernelab).
+Standalone public repository for the **Telegram Admin Bot (Cloudflare Worker)** and **Automated Telegram News Feed Engine** serving [`tekocheng/kernel-builder`](https://github.com/tekocheng/kernel-builder) and [`tekocheng/kernelab-releases`](https://github.com/tekocheng/kernelab-releases).
 
 Separating Telegram operations and periodic news polling from `tekocheng/kernel-builder` keeps kernel build CI logs and release history focused strictly on kernel artifacts while preserving seamless dual-repo control.
 
@@ -13,7 +13,7 @@ Separating Telegram operations and periodic news polling from `tekocheng/kernel-
 - **Dual-Repo Routing (`bot/src/core.js`)**:
   - `GH_REPO` (default: `tekocheng/kernel-builder`): all kernel build, preflight, release promotion, channel index, cleanup, and digest workflows (`build-*.yml`, `promote-release.yml`, `channel-manager.yml`, `weekly-digest.yml`, `check-updates.yml`, `auto-build.yml`, `clean-releases.yml`, `preflight.yml`, `state-backup.yml`).
   - `TELEGRAM_REPO` (default: `tekocheng/telegram-artifact`): `news-feed.yml`, `promote-kernelab.yml`, `config/news-feeds.json`, `telegram-news-state` hidden draft state, and Cloudflare Worker Cron (`17 */2 * * *`).
-  - **KerneLab App Promotion (`scripts/promote_kernelab.py` + `promote-kernelab.yml`)**: verifies `SHA256SUMS.txt` on published `tekocheng/kernelab` releases and uploads the signed APK directly to `TELEGRAM_CHAT_ID` with minimalist zero-emoji captions via 1-tap `Promote to Public` DM buttons or `/promoteapp [tag|latest] [dry] [note]`.
+  - **KerneLab App Promotion (`scripts/promote_kernelab.py` + `promote-kernelab.yml`)**: verifies `SHA256SUMS.txt` on published `tekocheng/kernelab-releases` releases and uploads the signed APK directly to `TELEGRAM_CHAT_ID` with minimalist zero-emoji captions and `Releases` / `Web Hub` buttons via 1-tap `Promote to Public` DM buttons or `/promoteapp [tag|latest] [dry] [note]`.
   - `/health` automatically fetches workflow runs from both repositories and displays one unified System Health summary.
 - **Self-Contained News Engine (`scripts/news_feed.py` + `scripts/news/*`)**:
   - Runs with pure Python stdlib (zero external packages, zero private-core dependency).
@@ -43,6 +43,7 @@ Separating Telegram operations and periodic news polling from `tekocheng/kernel-
 | `CLOUDFLARE_API_TOKEN` | Secret | Cloudflare Workers Edit token for `deploy-bot.yml`. |
 | `CLOUDFLARE_ACCOUNT_ID` | Secret or Var | Cloudflare Account ID for `deploy-bot.yml`. |
 | `NEWS_FEED_ENABLED` | Variable | Optional (`false` pauses scheduled news polling while keeping `/news` manual commands working). |
+| `KERNELAB_RELEASE_REPO` | Variable | Optional public release repository for `promote-kernelab.yml` (default: `tekocheng/kernelab-releases`; private `tekocheng/kernelab` is rejected). |
 
 ### 2. Cloudflare Worker Secrets & Variables (`tekocheng-lab`)
 | Name | Type | Value |

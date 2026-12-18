@@ -42,7 +42,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID || vars.TELEGRAM_ADMIN_CHAT_ID }}
           TELEGRAM_TOPIC_ID: ${{ secrets.TELEGRAM_TOPIC_ID || vars.TELEGRAM_TOPIC_ID }}
-          KERNELAB_REPO: ${{ vars.KERNELAB_REPO || 'tekocheng/kernelab' }}
+          KERNELAB_RELEASE_REPO: ${{ vars.KERNELAB_RELEASE_REPO || vars.KERNELAB_REPO || 'tekocheng/kernelab-releases' }}
           IN_TAG: ${{ inputs.tag }}
           IN_NOTE: ${{ inputs.note }}
           DRY_RUN: ${{ inputs.dry_run }}

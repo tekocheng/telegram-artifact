@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -34,9 +35,44 @@ class TestPromoteKerneLabScript(unittest.TestCase):
             pk.validate_tag("../etc/passwd")
         with self.assertRaises(ValueError):
             pk.validate_tag("v1.0.1;rm -rf /")
-        self.assertEqual(pk.validate_repo("tekocheng/kernelab"), "tekocheng/kernelab")
+        self.assertEqual(pk.DEFAULT_APP_REPO, "tekocheng/kernelab-releases")
+        self.assertEqual(pk.validate_repo(""), "tekocheng/kernelab-releases")
+        self.assertEqual(pk.validate_repo("tekocheng/kernelab-releases"), "tekocheng/kernelab-releases")
+        with self.assertRaisesRegex(ValueError, "private source repository"):
+            pk.validate_repo("tekocheng/kernelab")
+        with self.assertRaisesRegex(ValueError, "private source repository"):
+            pk.validate_repo("Tekocheng/KerneLab")
+        with self.assertRaisesRegex(ValueError, "private source repository"):
+            pk.validate_repo("tekocheng/kernelab.git")
+        with self.assertRaisesRegex(ValueError, "private source repository"):
+            pk.validate_repo("TEKOCHENG/KERNELAB.GIT")
         with self.assertRaises(ValueError):
             pk.validate_repo("bad repo/name")
+
+    def test_resolve_default_app_repo_precedence(self) -> None:
+        self.assertEqual(pk.resolve_default_app_repo({}), "tekocheng/kernelab-releases")
+        self.assertEqual(
+            pk.resolve_default_app_repo({"KERNELAB_REPO": "tekocheng/custom-releases"}),
+            "tekocheng/custom-releases",
+        )
+        self.assertEqual(
+            pk.resolve_default_app_repo(
+                {
+                    "KERNELAB_RELEASE_REPO": "tekocheng/kernelab-releases",
+                    "KERNELAB_REPO": "tekocheng/kernelab",
+                }
+            ),
+            "tekocheng/kernelab-releases",
+        )
+        self.assertEqual(
+            pk.resolve_default_app_repo(
+                {
+                    "KERNELAB_RELEASE_REPO": "   ",
+                    "KERNELAB_REPO": "tekocheng/fallback-releases",
+                }
+            ),
+            "tekocheng/fallback-releases",
+        )
 
     def test_parse_sha256sums_and_compute(self) -> None:
         sha = "a" * 64
@@ -89,17 +125,85 @@ class TestPromoteKerneLabScript(unittest.TestCase):
         self.assertIn("KerneLab-v1.0.1.apk", cap)
         self.assertIn("3.00 MiB", cap)
         self.assertIn("&lt;AOSPA&gt;", cap)
+        self.assertIn("Free Core + Optional Pro", cap)
+        self.assertNotIn("GNU GPL-3.0", cap)
         self.assertNotIn("\U0001F525", cap)
         self.assertLessEqual(pk._rendered_caption_len(cap), 1000)
 
     def test_reply_markup_has_public_links_only(self) -> None:
-        markup = pk.build_public_reply_markup("tekocheng/kernelab", "v1.0.1")
+        markup = pk.build_public_reply_markup("tekocheng/kernelab-releases", "v1.0.1")
         row = markup["inline_keyboard"][0]
         labels = [b["text"] for b in row]
-        self.assertEqual(labels, ["Releases", "Source", "Web Hub"])
-        self.assertEqual(row[0]["url"], "https://github.com/tekocheng/kernelab/releases/tag/v1.0.1")
-        self.assertEqual(row[1]["url"], "https://github.com/tekocheng/kernelab")
+        self.assertEqual(labels, ["Releases", "Web Hub"])
+        self.assertEqual(row[0]["url"], "https://github.com/tekocheng/kernelab-releases/releases/tag/v1.0.1")
+        self.assertEqual(row[1]["url"], pk.DEFAULT_HUB_URL)
+        self.assertNotIn("Source", labels)
         self.assertNotIn("Run Logs", labels)
+        with self.assertRaisesRegex(ValueError, "private source repository"):
+            pk.build_public_reply_markup("tekocheng/kernelab", "v1.0.1")
+
+    def test_promote_rejects_private_source_repo_before_network(self) -> None:
+        with mock.patch.object(pk, "fetch_kernelab_release") as fetch_mock, \
+             mock.patch.object(pk, "telegram_post") as tg_mock:
+            with self.assertRaisesRegex(ValueError, "private source repository"):
+                pk.promote_kernelab_release(
+                    app_repo="tekocheng/kernelab",
+                    tag="v1.2.0",
+                    bot_token="123456:secret",
+                    public_chat_id="-1001234567890",
+                    dry_run=True,
+                )
+            fetch_mock.assert_not_called()
+            tg_mock.assert_not_called()
+
+    def test_fetch_release_retries_unauthenticated_on_401_403_404(self) -> None:
+        for status_code in (401, 403, 404):
+            calls: list[tuple[str, str]] = []
+
+            def fake_get(url: str, token: str = "", **kwargs):
+                calls.append((url, token))
+                if token:
+                    raise urllib.error.HTTPError(url, status_code, "Auth/Scope Error", {}, None)
+                return {"tag_name": "v1.2.0", "assets": []}
+
+            with mock.patch.object(pk, "http_get_json", side_effect=fake_get):
+                rel = pk.fetch_kernelab_release("tekocheng/kernelab-releases", "v1.2.0", gh_token="ghs_scoped")
+            self.assertEqual(rel["tag_name"], "v1.2.0")
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0][1], "ghs_scoped")
+            self.assertEqual(calls[1][1], "")
+
+        # Do not retry unauthenticated if no token was sent or if server returns 500.
+        def fake_500(url: str, token: str = "", **kwargs):
+            raise urllib.error.HTTPError(url, 500, "Server Error", {}, None)
+
+        with mock.patch.object(pk, "http_get_json", side_effect=fake_500) as m500:
+            with self.assertRaises(urllib.error.HTTPError):
+                pk.fetch_kernelab_release("tekocheng/kernelab-releases", "latest", gh_token="ghs_scoped")
+            self.assertEqual(m500.call_count, 1)
+
+        with mock.patch.object(pk, "http_get_json") as private_mock:
+            with self.assertRaisesRegex(ValueError, "private source repository"):
+                pk.fetch_kernelab_release("tekocheng/kernelab", "latest", gh_token="ghs_scoped")
+            private_mock.assert_not_called()
+
+        # Whitespace-only token must be normalized to empty (no bogus Authorization header or retry).
+        ws_calls: list[str] = []
+
+        def fake_ws_get(url: str, token: str = "", **kwargs):
+            ws_calls.append(token)
+            return {"tag_name": "v1.2.0", "assets": []}
+
+        with mock.patch.object(pk, "http_get_json", side_effect=fake_ws_get):
+            rel = pk.fetch_kernelab_release("tekocheng/kernelab-releases", "v1.2.0", gh_token="   ")
+        self.assertEqual(rel["tag_name"], "v1.2.0")
+        self.assertEqual(ws_calls, [""])
+
+    def test_promote_workflow_targets_public_release_repo(self) -> None:
+        wf_txt = (ROOT / ".github" / "workflows" / "promote-kernelab.yml").read_text(encoding="utf-8")
+        self.assertIn("KERNELAB_RELEASE_REPO", wf_txt)
+        self.assertIn("tekocheng/kernelab-releases", wf_txt)
+        self.assertNotIn("'tekocheng/kernelab'", wf_txt)
 
     def test_promote_refuses_sha256_mismatch(self) -> None:
         fake_apk = b"corrupted-apk-bytes"
@@ -125,7 +229,7 @@ class TestPromoteKerneLabScript(unittest.TestCase):
              mock.patch.object(pk, "telegram_post") as tg_mock:
             with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
                 pk.promote_kernelab_release(
-                    app_repo="tekocheng/kernelab",
+                    app_repo="tekocheng/kernelab-releases",
                     tag="v1.0.1",
                     bot_token="123456:secret",
                     public_chat_id="-1001234567890",
@@ -164,7 +268,7 @@ class TestPromoteKerneLabScript(unittest.TestCase):
              mock.patch.object(pk, "http_download_file", side_effect=fake_dl), \
              mock.patch.object(pk, "telegram_post", side_effect=fake_tg):
             res = pk.promote_kernelab_release(
-                app_repo="tekocheng/kernelab",
+                app_repo="tekocheng/kernelab-releases",
                 tag="v1.0.1",
                 bot_token="123456:secret",
                 public_chat_id="-1001234567890",
@@ -229,7 +333,7 @@ class TestPromoteKerneLabScript(unittest.TestCase):
              mock.patch.object(pk, "http_download_file", side_effect=fake_dl), \
              mock.patch.object(pk, "telegram_post", side_effect=fake_tg):
             res = pk.promote_kernelab_release(
-                app_repo="tekocheng/kernelab",
+                app_repo="tekocheng/kernelab-releases",
                 tag="v1.2.0",
                 bot_token="123456:secret",
                 public_chat_id="-100111:10, -100222",
@@ -288,7 +392,7 @@ class TestPromoteKerneLabScript(unittest.TestCase):
 
             # 1) First promotion uploads and records state.
             r1 = pk.promote_kernelab_release(
-                app_repo="tekocheng/kernelab",
+                app_repo="tekocheng/kernelab-releases",
                 tag="v1.3.0",
                 bot_token="123456:secret",
                 public_chat_id="-1001234567890",
@@ -302,7 +406,7 @@ class TestPromoteKerneLabScript(unittest.TestCase):
 
             # 2) Second promotion with same (repo, tag, sha256) skips cleanly with zero Telegram calls.
             r2 = pk.promote_kernelab_release(
-                app_repo="tekocheng/kernelab",
+                app_repo="tekocheng/kernelab-releases",
                 tag="v1.3.0",
                 bot_token="123456:secret",
                 public_chat_id="-1001234567890",
@@ -316,7 +420,7 @@ class TestPromoteKerneLabScript(unittest.TestCase):
 
             # 3) Explicit force=True overrides idempotency and re-uploads.
             r3 = pk.promote_kernelab_release(
-                app_repo="tekocheng/kernelab",
+                app_repo="tekocheng/kernelab-releases",
                 tag="v1.3.0",
                 bot_token="123456:secret",
                 public_chat_id="-1001234567890",
@@ -334,8 +438,8 @@ class TestPromoteKerneLabScript(unittest.TestCase):
             {"name": "KerneLab-b.apk"},
         ]
         with self.assertRaisesRegex(RuntimeError, "Ambiguous"):
-            pk.select_apk_asset(ambiguous, repo="tekocheng/kernelab", tag="v1.0.0")
-        picked = pk.select_apk_asset(ambiguous, repo="tekocheng/kernelab", tag="v1.0.0", apk_filter="*-b.apk")
+            pk.select_apk_asset(ambiguous, repo="tekocheng/kernelab-releases", tag="v1.0.0")
+        picked = pk.select_apk_asset(ambiguous, repo="tekocheng/kernelab-releases", tag="v1.0.0", apk_filter="*-b.apk")
         self.assertEqual(picked["name"], "KerneLab-b.apk")
 
 
@@ -412,7 +516,7 @@ const baseMsg = {{
   reply_markup: {{
     inline_keyboard: [
       [{{ text: "Promote to Public", callback_data: "klpromote:ask:v1.0.1" }}],
-      [{{ text: "Release", url: "https://github.com/tekocheng/kernelab/releases/tag/v1.0.1" }}],
+      [{{ text: "Release", url: "https://github.com/tekocheng/kernelab-releases/releases/tag/v1.0.1" }}],
     ],
   }},
 }};

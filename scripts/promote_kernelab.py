@@ -2,11 +2,11 @@
 """Verify and promote a published KerneLab APK release to the public Telegram channel.
 
 Pure Python standard library implementation (zero external dependencies):
-- Fetches release metadata for ``tekocheng/kernelab`` (specific tag or ``latest``)
+- Fetches release metadata for ``tekocheng/kernelab-releases`` (specific tag or ``latest``)
 - Downloads the signed APK and ``SHA256SUMS.txt`` into an isolated temporary directory
 - Verifies SHA-256 cryptographically before any Telegram upload
 - Builds a minimalist zero-emoji HTML caption guaranteed within Telegram's 1024-char limit
-- Uploads the verified APK to ``TELEGRAM_CHAT_ID`` with Releases / Source / Web Hub buttons
+- Uploads the verified APK to ``TELEGRAM_CHAT_ID`` with Releases / Web Hub buttons
 - Sends a concise confirmation notice with channel link to ``TELEGRAM_ADMIN_CHAT_ID``
 """
 
@@ -38,7 +38,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import gh_http  # noqa: E402
 
-DEFAULT_APP_REPO = "tekocheng/kernelab"
+DEFAULT_APP_REPO = "tekocheng/kernelab-releases"
+PRIVATE_SOURCE_REPOS = frozenset({"tekocheng/kernelab"})
 DEFAULT_HUB_URL = "https://tekocheng.github.io/kernel-builder/"
 USER_AGENT = "kernelab-telegram-promoter/1.0"
 VALID_TAG_RE = re.compile(r"^(?:latest|v?[0-9][0-9A-Za-z._-]{0,48})$")
@@ -89,10 +90,24 @@ def validate_tag(tag: str) -> str:
     return clean
 
 
+def resolve_default_app_repo(env: dict[str, str] | os._Environ[str] | None = None) -> str:
+    source = os.environ if env is None else env
+    for key in ("KERNELAB_RELEASE_REPO", "KERNELAB_REPO"):
+        val = str(source.get(key, "") or "").strip()
+        if val:
+            return val
+    return DEFAULT_APP_REPO
+
+
 def validate_repo(repo: str) -> str:
     clean = str(repo or "").strip() or DEFAULT_APP_REPO
     if not VALID_REPO_RE.match(clean):
         raise ValueError(f"Invalid repository format: '{clean}'")
+    normalized = clean.lower().removesuffix(".git")
+    if normalized in PRIVATE_SOURCE_REPOS:
+        raise ValueError(
+            f"Refused private source repository '{clean}'; use public release repository '{DEFAULT_APP_REPO}'."
+        )
     return clean
 
 
@@ -228,7 +243,7 @@ def build_public_caption(
             f"<b>APK:</b> <code>{html.escape(clean_apk, quote=False)}</code> ({format_size_mib(size_bytes)})"
         )
         lines.append(f"<b>SHA-256:</b> <code>{html.escape(clean_sha, quote=False)}</code>")
-        lines.append("<b>License:</b> GNU GPL-3.0")
+        lines.append("<b>Edition:</b> Free Core + Optional Pro (Offline Ed25519)")
         return "\n".join(lines)
 
     caption = render(items, clean_note)
@@ -241,12 +256,11 @@ def build_public_caption(
 
 
 def build_public_reply_markup(app_repo: str, tag: str, hub_url: str = DEFAULT_HUB_URL) -> dict[str, Any]:
+    clean_repo = validate_repo(app_repo)
     clean_tag = str(tag).strip()
-    release_url = f"https://github.com/{app_repo}/releases/tag/{urllib.parse.quote(clean_tag, safe='')}"
-    source_url = f"https://github.com/{app_repo}"
+    release_url = f"https://github.com/{clean_repo}/releases/tag/{urllib.parse.quote(clean_tag, safe='')}"
     row = [
         {"text": "Releases", "url": release_url},
-        {"text": "Source", "url": source_url},
     ]
     if hub_url.startswith(("https://", "http://")):
         row.append({"text": "Web Hub", "url": hub_url})
@@ -690,14 +704,17 @@ def telegram_post(
 
 
 def fetch_kernelab_release(app_repo: str, tag: str, gh_token: str = "") -> dict[str, Any]:
-    if tag == "latest":
-        url = f"https://api.github.com/repos/{app_repo}/releases/latest"
+    clean_repo = validate_repo(app_repo)
+    clean_tag = validate_tag(tag)
+    clean_token = str(gh_token or "").strip()
+    if clean_tag == "latest":
+        url = f"https://api.github.com/repos/{clean_repo}/releases/latest"
     else:
-        url = f"https://api.github.com/repos/{app_repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"
+        url = f"https://api.github.com/repos/{clean_repo}/releases/tags/{urllib.parse.quote(clean_tag, safe='')}"
     try:
-        return http_get_json(url, token=gh_token)
+        return http_get_json(url, token=clean_token)
     except urllib.error.HTTPError as exc:
-        if exc.code == 403 and gh_token:
+        if exc.code in (401, 403, 404) and clean_token:
             return http_get_json(url, token="")
         raise
 
@@ -895,7 +912,7 @@ def promote_kernelab_release(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Promote a signed KerneLab APK release to Telegram public channel.")
-    parser.add_argument("--repo", default=os.environ.get("KERNELAB_REPO", DEFAULT_APP_REPO))
+    parser.add_argument("--repo", default=resolve_default_app_repo())
     parser.add_argument("--tag", default="latest")
     parser.add_argument("--note", default="")
     parser.add_argument("--hub-url", default=os.environ.get("KERNEL_HUB_URL", DEFAULT_HUB_URL))

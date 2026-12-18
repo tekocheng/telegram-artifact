@@ -2,7 +2,7 @@
 
 > **Bahasa:** [English](README.md) | **Bahasa Indonesia**
 
-Repositori publik terpisah untuk **Telegram Admin Bot (Cloudflare Worker)** dan **Mesin Berita Otomatis Telegram (News Feed)** pendamping [`tekocheng/kernel-builder`](https://github.com/tekocheng/kernel-builder) dan [`tekocheng/kernelab`](https://github.com/tekocheng/kernelab).
+Repositori publik terpisah untuk **Telegram Admin Bot (Cloudflare Worker)** dan **Mesin Berita Otomatis Telegram (News Feed)** pendamping [`tekocheng/kernel-builder`](https://github.com/tekocheng/kernel-builder) dan [`tekocheng/kernelab-releases`](https://github.com/tekocheng/kernelab-releases).
 
 Pemisahan operasional bot dan polling berita berkala dari `tekocheng/kernel-builder` menjaga tab GitHub Actions serta daftar Releases `kernel-builder` tetap bersih khusus untuk build kernel, sementara seluruh perintah bot tetap berfungsi penuh lintas repo.
 
@@ -13,7 +13,7 @@ Pemisahan operasional bot dan polling berita berkala dari `tekocheng/kernel-buil
 - **Routing Dual-Repo (`bot/src/core.js`)**:
   - `GH_REPO` (default: `tekocheng/kernel-builder`): seluruh workflow build kernel, preflight, promote release, channel index, cleanup, dan digest (`build-*.yml`, `promote-release.yml`, `channel-manager.yml`, `weekly-digest.yml`, `check-updates.yml`, `auto-build.yml`, `clean-releases.yml`, `preflight.yml`, `state-backup.yml`).
   - `TELEGRAM_REPO` (default: `tekocheng/telegram-artifact`): `news-feed.yml`, `promote-kernelab.yml`, `config/news-feeds.json`, draft state `telegram-news-state`, serta Cloudflare Worker Cron (`17 */2 * * *`).
-  - **Promote Rilis KerneLab (`scripts/promote_kernelab.py` + `promote-kernelab.yml`)**: memverifikasi `SHA256SUMS.txt` rilis `tekocheng/kernelab` lalu meng-upload APK signed langsung ke `TELEGRAM_CHAT_ID` dengan caption minimalis tanpa emoji lewat tombol 1-tap `Promote to Public` di DM Admin atau perintah `/promoteapp [tag|latest] [dry] [note]`.
+  - **Promote Rilis KerneLab (`scripts/promote_kernelab.py` + `promote-kernelab.yml`)**: memverifikasi `SHA256SUMS.txt` rilis `tekocheng/kernelab-releases` lalu meng-upload APK signed langsung ke `TELEGRAM_CHAT_ID` dengan caption minimalis tanpa emoji dan tombol `Releases` / `Web Hub` lewat tombol 1-tap `Promote to Public` di DM Admin atau perintah `/promoteapp [tag|latest] [dry] [note]`.
   - Perintah `/health` otomatis menggabungkan status workflow dari kedua repositori dalam satu tampilan ringkas.
 - **Mesin Berita Mandiri (`scripts/news_feed.py` + `scripts/news/*`)**:
   - Berjalan dengan Python stdlib murni (tanpa dependensi eksternal dan tanpa bergantung pada private core).
@@ -43,6 +43,7 @@ Pemisahan operasional bot dan polling berita berkala dari `tekocheng/kernel-buil
 | `CLOUDFLARE_API_TOKEN` | Secret | Token Cloudflare Workers Edit untuk `deploy-bot.yml`. |
 | `CLOUDFLARE_ACCOUNT_ID` | Secret / Var | Account ID Cloudflare untuk `deploy-bot.yml`. |
 | `NEWS_FEED_ENABLED` | Variable | Opsional (`false` untuk menjeda cron otomatis tanpa mematikan perintah `/news` manual). |
+| `KERNELAB_RELEASE_REPO` | Variable | Opsional repo rilis publik untuk `promote-kernelab.yml` (default: `tekocheng/kernelab-releases`; repo privat `tekocheng/kernelab` ditolak). |
 
 ### 2. Cloudflare Worker Secrets & Variables (`tekocheng-lab`)
 | Nama | Tipe | Nilai |

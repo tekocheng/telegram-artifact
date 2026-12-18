@@ -25,12 +25,14 @@ import {
   renderNewsMessage,
   renderYankConfirm,
 } from "./channel_news.js";
+import { LICENSE_COMMANDS } from "./license.js";
 
 export function createMessageHandler(deps) {
   const {
     opsHealth,
     releasesDiff,
     changelog,
+    licenseManager,
     renderPresetsMenu,
     renderPresetConfirm,
     renderRootMenu,
@@ -99,6 +101,19 @@ export function createMessageHandler(deps) {
       if (cmd === "build" || cmd === "menu") {
         const root = renderRootMenu();
         await tgApi(env, "sendMessage", { ...replyBase, text: root.text, reply_markup: root.reply_markup });
+        return;
+      }
+
+      if (LICENSE_COMMANDS.has(cmd)) {
+        const view = await licenseManager.handleLicenseCommand(cmd, rest, env);
+        if (view) {
+          await tgApi(env, "sendMessage", {
+            ...replyBase,
+            text: view.text,
+            ...(view.parse_mode ? { parse_mode: view.parse_mode } : {}),
+            ...(view.reply_markup ? { reply_markup: view.reply_markup } : {}),
+          });
+        }
         return;
       }
 

@@ -44,6 +44,13 @@ To ensure strangers cannot trigger builds on your repository, the bot only respo
 | `GH_TOKEN` | **Secret** | The `github_pat_...` token from Step 2 |
 | `GH_REPO` | **Text** | `tekocheng/kernel-builder` |
 | `TELEGRAM_REPO` | **Text** *(optional)* | `tekocheng/telegram-artifact` (default; hosts `news-feed.yml`, `config/news-feeds.json`, and `telegram-news-state`) |
+| `LICENSE_ED25519_PRIVATE_KEY` | **Secret** *(for KerneLab Pro)* | Ed25519 signing key in PKCS#8 DER base64 (48 bytes) or 64-char hex raw 32-byte seed |
+| `KERNELAB_LICENSE_REPO` | **Text** *(optional)* | `tekocheng/kernelab` (default repo for fallback `kernelab-pro-licenses` Draft Release `licenses.json` asset when KV is not bound) |
+| `PRO_CONTACT_LABEL` | **Text** *(optional)* | Support/order contact label returned by `/api/license/config` (default: `617373686f6c65`) |
+| `PRO_PURCHASE_URL` | **Text** *(optional)* | Public purchase/info URL returned by `/api/license/config` (default: `https://github.com/tekocheng/kernelab-releases`) |
+| `PRO_PRICE_HINT` | **Text** *(optional)* | Optional price label returned by `/api/license/config` |
+
+*(Optional Storage Binding)*: Bind a Cloudflare KV namespace named `KERNELAB_LICENSES` in Cloudflare Dashboard if you prefer KV storage. When `KERNELAB_LICENSES` is not bound, the Worker automatically falls back to a hidden GitHub Draft Release (`tag_name: kernelab-pro-licenses`, asset `licenses.json`) in `KERNELAB_LICENSE_REPO` using `GH_TOKEN`.
 
 3. Click **Deploy / Save**.
 
@@ -94,15 +101,30 @@ Open a chat with your bot and try:
 - `/news [check | dry [feed] | seed [feed] | force <feed> | mute <feed> | unmute <feed> | directory | repin | <feed>]` — inspects curated news feeds (`config/news-feeds.json`, state in `telegram-news-state`), mutes/unmutes individual feeds, refreshes/re-pins the **Latest APK & Tools Directory**, and triggers `news-feed.yml` (see [`docs/news-feed/README.md`](../docs/news-feed/README.md)).
 - `/announce <channel|news> [--silent] <message>` — previews and confirms a clean zero-emoji broadcast announcement (GitHub and Hub URLs permitted) to either the main build channel (`TELEGRAM_CHAT_ID`) or the news channel (`TELEGRAM_NEWS_CHAT_ID`, falling back to `TELEGRAM_CHAT_ID`).
 - `/id` — prints your numeric Telegram User ID (ready to paste into `TELEGRAM_ADMIN_CHAT_ID` for personal completion/failure DMs).
+- `/genkey [note] [max_devices=2]` — generates a `KLAB-XXXX-XXXX-XXXX-XXXX` KerneLab Pro license key and saves it to the license store.
+- `/signkey <device_hash_64hex> [note]` — creates a key pre-bound to `<device_hash>` and immediately returns a signed offline `KLAB1.<payload>.<sig>` Ed25519 token.
+- `/keyinfo <key>` — shows status (`ACTIVE`/`REVOKED`/`EXPIRED`), note, bound device count/prefixes, creation timestamp, and revocation details.
+- `/resetkey <key>` — clears bound device hashes so the buyer can move their license to a new phone.
+- `/revokekey <key> [reason]` — marks a license key revoked with timestamp and reason.
+- `/listkeys` — compact summary of total/active/bound/revoked keys plus the latest 15 entries.
 - `/aospa ksu susfs=stable nomount=stable droidspaces lto=full kconfig=ntsync,mglru [tweaks]` — instant AOSPA dispatch.
 - `/aosp evolutionx ksu-next susfs=stable scope=image-only` — instant AOSP dispatch.
 - `/melt susfs=stable kconfig=ntsync` or `/bouquet` — instant Pzqqt dispatch.
 
 ---
 
+## KerneLab Pro License HTTP API
+Public endpoints served by the same Worker (no Telegram webhook secret required):
+- `GET /api/license/config`: returns `{ ok, contact_label, purchase_url, price_hint, max_devices_default }`.
+- `POST /api/license/activate`: validates `{ license_key, device_hash, app_version }`, checks revocation/expiry and device quota (idempotent on the same `device_hash`), binds new devices, and returns `{ ok, token, tier, key_masked, bound_devices, max_devices, issued_at, expires_at }` signed with Ed25519 (`KLAB1.<b64url(payload)>.<b64url(sig)>`).
+- `POST /api/license/verify`: validates `{ license_key, device_hash }` (or `{ token, device_hash }` with a `KLAB1...` offline token for silent background re-verification) and returns `{ ok, active, revoked, bound, bound_devices, max_devices, reason }`.
+
+---
+
 ## Architecture (`bot/src/`)
-- [`bot/worker.js`](worker.js): facade entrypoint, build catalog arrays/presets (`DEVICES`, `AOSP_SOURCES`, `MANAGERS`, `LKM_VARIANTS`, `BUILD_PRESETS`), quick-command parsers, interactive menu state, pure factory dependency injection (`createReleasesDiff`, `createOpsHealth`, `createChangelog`, `createCron`, `createHandlers` — zero mutable singleton state), and Cloudflare `fetch` / `scheduled` exports.
-- `bot/src/core.js`: webhook secret check, user allowlist, formatting helpers, `ghFetch`, `tgApi`, and workflow dispatch.
+- [`bot/worker.js`](worker.js): facade entrypoint, build catalog arrays/presets (`DEVICES`, `AOSP_SOURCES`, `MANAGERS`, `LKM_VARIANTS`, `BUILD_PRESETS`), quick-command parsers, interactive menu state, pure factory dependency injection (`createReleasesDiff`, `createOpsHealth`, `createChangelog`, `createCron`, `createLicenseManager`, `createHandlers` — zero mutable singleton state), and Cloudflare `fetch` / `scheduled` exports.
+- `bot/src/core.js`: webhook secret check, user allowlist, secret redaction, formatting helpers, `ghFetch`, `tgApi`, and workflow dispatch.
+- `bot/src/license.js`: KerneLab Pro Ed25519 token signer, `/api/license/*` HTTP endpoints, KV + GitHub Draft Release (`kernelab-pro-licenses` / `licenses.json`) storage, soft rate limiting, and `/genkey`..`/listkeys` admin commands (`createLicenseManager` factory).
 - `bot/src/ops_health.js`: `/ops`, `/health` (including `GH_TOKEN` expiration), `/logs`, `/stats`, `/queue`, `/rollback`, `/status`, and `/check` (`createOpsHealth` factory).
 - `bot/src/releases_diff.js`: `/latest`, `/releases`, `/diff`, `/compat`, `/verify`, and `/drafts` (`createReleasesDiff` factory).
 - `bot/src/channel_news.js`: `/channel`, `/news`, `/announce`, `/yank`, `/editcaption`, `/pinindex`, `/promote`, and `/promoteapp`.

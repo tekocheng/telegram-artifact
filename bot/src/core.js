@@ -18,6 +18,8 @@ export const CHANNEL_STATE_TAG = "telegram-channel-state";
 
 export const NEWS_STATE_TAG = "telegram-news-state";
 
+export const LICENSE_STATE_TAG = "kernelab-pro-licenses";
+
 export const PUBLIC_GITHUB_URL_RE = /https?:\/\/[^\s<>"']*?(?:github\.com|githubusercontent\.com|github\.io)[^\s<>"']*/i;
 
 export const EMOJI_STRIP_RE = /[\u{1F000}-\u{1FAFF}\u2139\u2300-\u23FF\u2600-\u27BF\u2B00-\u2BFF\uFE0F]/gu;
@@ -117,7 +119,12 @@ export function workflowTargetRepo(env, workflow, explicitRepo = "") {
 
 export function sanitizeError(err, env) {
   let msg = err && err.message ? String(err.message) : String(err || "Unknown error");
-  for (const secret of [env && env.GH_TOKEN, env && env.TELEGRAM_BOT_TOKEN, env && env.TELEGRAM_WEBHOOK_SECRET]) {
+  for (const secret of [
+    env && env.GH_TOKEN,
+    env && env.TELEGRAM_BOT_TOKEN,
+    env && env.TELEGRAM_WEBHOOK_SECRET,
+    env && env.LICENSE_ED25519_PRIVATE_KEY,
+  ]) {
     const s = String(secret || "").trim();
     if (s && s.length >= 6) {
       msg = msg.split(s).join("[redacted]");
@@ -342,7 +349,12 @@ export function decodeBase64Utf8(b64) {
 
 export function isProtectedInternalTag(tag) {
   const clean = String(tag || "").trim().toLowerCase();
-  return clean === "melt-seed" || clean === CHANNEL_STATE_TAG || clean === NEWS_STATE_TAG;
+  return (
+    clean === "melt-seed" ||
+    clean === CHANNEL_STATE_TAG ||
+    clean === NEWS_STATE_TAG ||
+    clean === LICENSE_STATE_TAG
+  );
 }
 
 export function statusIcon(run) {

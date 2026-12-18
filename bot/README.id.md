@@ -43,6 +43,13 @@ Supaya orang lain tidak bisa memicu build di repo kamu, bot hanya merespons User
 | `GH_TOKEN` | **Secret** | Token `github_pat_...` dari Langkah 2 |
 | `GH_REPO` | **Text** | `tekocheng/kernel-builder` |
 | `TELEGRAM_REPO` | **Text** *(opsional)* | `tekocheng/telegram-artifact` (default; menyimpan `news-feed.yml`, `config/news-feeds.json`, dan `telegram-news-state`) |
+| `LICENSE_ED25519_PRIVATE_KEY` | **Secret** *(untuk KerneLab Pro)* | Kunci privat Ed25519 dalam format PKCS#8 DER base64 (48 byte) atau seed mentah 64 karakter hex |
+| `KERNELAB_LICENSE_REPO` | **Text** *(opsional)* | `tekocheng/kernelab` (repo default untuk fallback Draft Release `kernelab-pro-licenses` dengan aset `licenses.json` bila KV belum di-bind) |
+| `PRO_CONTACT_LABEL` | **Text** *(opsional)* | Label kontak dukungan/pembelian pada `/api/license/config` (default: `617373686f6c65`) |
+| `PRO_PURCHASE_URL` | **Text** *(opsional)* | Tautan pembelian/info publik pada `/api/license/config` (default: `https://github.com/tekocheng/kernelab-releases`) |
+| `PRO_PRICE_HINT` | **Text** *(opsional)* | Keterangan harga opsional pada `/api/license/config` |
+
+*(Opsional Binding KV)*: Pasang namespace Cloudflare KV bernama `KERNELAB_LICENSES` di Dashboard Cloudflare jika ingin memakai KV. Jika `KERNELAB_LICENSES` tidak di-bind, Worker otomatis memakai fallback GitHub Draft Release tersembunyi (`tag_name: kernelab-pro-licenses`, aset `licenses.json`) di `KERNELAB_LICENSE_REPO` memakai `GH_TOKEN`.
 
 3. Klik **Deploy / Save** agar secret aktif.
 
@@ -93,15 +100,30 @@ Buka chat dengan bot kamu di Telegram, lalu ketik:
 - `/news [check | dry [feed] | seed [feed] | force <feed> | mute <feed> | unmute <feed> | directory | repin | <feed>]` → cek status feed berita terkurasi (`config/news-feeds.json`, state `telegram-news-state`), mute/unmute feed, perbarui/pin ulang **Latest APK & Tools Directory**, dan jalankan `news-feed.yml` (lihat [`docs/news-feed/README.id.md`](../docs/news-feed/README.id.md)).
 - `/announce <channel|news> [--silent] <message>` → preview dan konfirmasi 2 langkah untuk kirim pengumuman rapi tanpa emoji (link GitHub dan Hub diizinkan) ke channel build (`TELEGRAM_CHAT_ID`) atau channel berita (`TELEGRAM_NEWS_CHAT_ID`, fallback ke `TELEGRAM_CHAT_ID`).
 - `/id` → tampilkan Telegram User ID kamu (tinggal tempel ke `TELEGRAM_ADMIN_CHAT_ID` agar dapat DM pribadi saat build selesai/gagal).
+- `/genkey [catatan] [max_devices=2]` → buat license key KerneLab Pro baru (`KLAB-XXXX-XXXX-XXXX-XXXX`) dan simpan ke store.
+- `/signkey <device_hash_64hex> [catatan]` → buat key yang langsung terikat ke `<device_hash>` sekaligus mengembalikan token offline Ed25519 `KLAB1.<payload>.<sig>`.
+- `/keyinfo <key>` → tampilkan status (`ACTIVE`/`REVOKED`/`EXPIRED`), catatan, jumlah & prefix perangkat terikat, tanggal dibuat, serta alasan pencabutan.
+- `/resetkey <key>` → hapus daftar perangkat terikat agar pembeli bisa memindahkan lisensi ke HP baru.
+- `/revokekey <key> [alasan]` → cabut license key beserta timestamp dan alasannya.
+- `/listkeys` → ringkasan total/aktif/terikat/dicabut dan 15 key terbaru.
 - `/aospa ksu susfs=stable nomount=stable droidspaces lto=full kconfig=ntsync,mglru [tweaks]` → langsung jalan tanpa menu.
 - `/aosp evolutionx ksu-next susfs=stable scope=image-only` → langsung build AOSP.
 - `/melt susfs=stable kconfig=ntsync` atau `/bouquet` → langsung build Pzqqt.
 
 ---
 
+## HTTP API Lisensi KerneLab Pro
+Endpoint publik yang dilayani Worker yang sama (tanpa header webhook secret Telegram):
+- `GET /api/license/config`: mengembalikan `{ ok, contact_label, purchase_url, price_hint, max_devices_default }`.
+- `POST /api/license/activate`: memvalidasi `{ license_key, device_hash, app_version }`, mengecek status pencabutan/kedaluwarsa serta kuota perangkat (idempoten untuk `device_hash` yang sama), mengikat perangkat baru, lalu mengembalikan `{ ok, token, tier, key_masked, bound_devices, max_devices, issued_at, expires_at }` bertanda tangan Ed25519 (`KLAB1.<b64url(payload)>.<b64url(sig)>`).
+- `POST /api/license/verify`: memvalidasi `{ license_key, device_hash }` (atau `{ token, device_hash }` dengan token offline `KLAB1...` untuk verifikasi latar belakang) dan mengembalikan `{ ok, active, revoked, bound, bound_devices, max_devices, reason }`.
+
+---
+
 ## Arsitektur Modular (`bot/src/`)
-- [`bot/worker.js`](worker.js): facade entrypoint, katalog build (`DEVICES`, `AOSP_SOURCES`, `MANAGERS`, `LKM_VARIANTS`, `BUILD_PRESETS`), parser command cepat, state menu interaktif, dependency injection berbasis pure factory (`createReleasesDiff`, `createOpsHealth`, `createChangelog`, `createCron`, `createHandlers` tanpa mutable singleton), serta export handler `fetch` & `scheduled`.
-- `bot/src/core.js`: validasi webhook secret, allowlist user, utilitas format HTML, client `ghFetch` / `tgApi`, dan dispatch workflow.
+- [`bot/worker.js`](worker.js): facade entrypoint, katalog build (`DEVICES`, `AOSP_SOURCES`, `MANAGERS`, `LKM_VARIANTS`, `BUILD_PRESETS`), parser command cepat, state menu interaktif, dependency injection berbasis pure factory (`createReleasesDiff`, `createOpsHealth`, `createChangelog`, `createCron`, `createLicenseManager`, `createHandlers` tanpa mutable singleton), serta export handler `fetch` & `scheduled`.
+- `bot/src/core.js`: validasi webhook secret, allowlist user, penyensoran secret, utilitas format HTML, client `ghFetch` / `tgApi`, dan dispatch workflow.
+- `bot/src/license.js`: penandatanganan token offline Ed25519 KerneLab Pro, endpoint HTTP `/api/license/*`, penyimpanan KV + fallback GitHub Draft Release (`kernelab-pro-licenses` / `licenses.json`), rate-limiting ringan, serta command admin `/genkey`..`/listkeys` (`createLicenseManager` factory).
 - `bot/src/ops_health.js`: `/ops`, `/health` (termasuk hitung mundur kedaluwarsa `GH_TOKEN`), `/logs`, `/stats`, `/queue`, `/rollback`, `/status`, dan `/check` (`createOpsHealth` factory).
 - `bot/src/releases_diff.js`: `/latest`, `/releases`, `/diff`, `/compat`, `/verify`, dan `/drafts` (`createReleasesDiff` factory).
 - `bot/src/channel_news.js`: `/channel`, `/news`, `/announce`, `/yank`, `/editcaption`, `/pinindex`, `/promote`, dan `/promoteapp`.

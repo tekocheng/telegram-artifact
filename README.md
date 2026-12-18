@@ -21,6 +21,7 @@ Separating Telegram operations and periodic news polling from `tekocheng/kernel-
   - Also serves as the live upstream source for the **Latest APK & Tools Directory** in the `kernel-builder` GitHub Pages Hub (`https://raw.githubusercontent.com/tekocheng/telegram-artifact/main/config/news-feeds.json`).
 - **Cloudflare Worker Admin Bot (`bot/worker.js` + `bot/src/*.js`)**:
   - Deployed automatically via [`.github/workflows/deploy-bot.yml`](.github/workflows/deploy-bot.yml) onto Cloudflare Worker `tekocheng-lab` (`bot/wrangler.toml`).
+  - Also hosts the **KerneLab Pro Offline Licensing API** (`bot/src/license.js`: `/api/license/config`, `/api/license/activate`, `/api/license/verify`) and Telegram admin commands (`/genkey`, `/signkey`, `/keyinfo`, `/resetkey`, `/revokekey`, `/listkeys`) with optional Cloudflare KV (`KERNELAB_LICENSES`) or automatic GitHub Draft Release (`kernelab-pro-licenses`) fallback.
 
 ---
 
@@ -53,6 +54,11 @@ Separating Telegram operations and periodic news polling from `tekocheng/kernel-
 | `GH_REPO` | Text *(optional)* | `tekocheng/kernel-builder` (default). |
 | `TELEGRAM_REPO` | Text *(optional)* | `tekocheng/telegram-artifact` (default). |
 | `NEWS_CRON_ENABLED` | Text *(optional)* | Set to `false` to pause Worker Cron only. |
+| `LICENSE_ED25519_PRIVATE_KEY` | Secret *(optional)* | Ed25519 signing key (PKCS#8 DER base64 or 64-char hex seed) for KerneLab Pro offline tokens. |
+| `KERNELAB_LICENSE_REPO` | Text *(optional)* | `tekocheng/kernelab` (default repo for fallback `kernelab-pro-licenses` Draft Release asset). |
+| `PRO_CONTACT_LABEL` | Text *(optional)* | Support/order contact label (default: `617373686f6c65`). |
+| `PRO_PURCHASE_URL` | Text *(optional)* | Purchase/info URL (default: `https://github.com/tekocheng/kernelab-releases`). |
+| `PRO_PRICE_HINT` | Text *(optional)* | Optional price hint string returned by `/api/license/config`. |
 
 ---
 

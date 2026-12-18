@@ -4,6 +4,7 @@
 
 import { isAllowedUser, sanitizeError, tgApi } from "./core.js";
 import { createChangelog } from "./changelog.js";
+import { createLicenseManager } from "./license.js";
 import { createOpsHealth } from "./ops_health.js";
 import { createReleasesDiff } from "./releases_diff.js";
 import { createMessageHandler } from "./handlers_commands.js";
@@ -16,6 +17,7 @@ export function createHandlers(deps) {
     releasesDiff: deps.releasesDiff || createReleasesDiff(),
     opsHealth: deps.opsHealth || createOpsHealth(),
     changelog: deps.changelog || createChangelog(),
+    licenseManager: deps.licenseManager || createLicenseManager(),
   };
 
   const handleMessage = createMessageHandler(wired);

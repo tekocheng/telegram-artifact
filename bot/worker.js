@@ -9,11 +9,17 @@
  *   TELEGRAM_WEBHOOK_SECRET - Random secret passed to Telegram setWebhook (Secret)
  *   ALLOWED_USER_IDS        - Comma-separated numeric Telegram user IDs (Secret/Var)
  *   GH_TOKEN                - GitHub Fine-Grained PAT with Actions: Read & write + Contents: Read & write on BOTH GH_REPO and TELEGRAM_REPO (Secret)
- * Optional Variables:
- *   GH_REPO                 - Kernel builder "owner/repo" (default: "tekocheng/kernel-builder")
- *   TELEGRAM_REPO           - Telegram bot & news "owner/repo" (default: "tekocheng/telegram-artifact")
- *   GH_REF                  - Branch to dispatch on (default: "main")
- *   NEWS_CRON_ENABLED       - Set to "false" to pause Worker Cron dispatch of news-feed.yml
+ * Optional Variables / Secrets:
+ *   GH_REPO                     - Kernel builder "owner/repo" (default: "tekocheng/kernel-builder")
+ *   TELEGRAM_REPO               - Telegram bot & news "owner/repo" (default: "tekocheng/telegram-artifact")
+ *   GH_REF                      - Branch to dispatch on (default: "main")
+ *   NEWS_CRON_ENABLED           - Set to "false" to pause Worker Cron dispatch of news-feed.yml
+ *   LICENSE_ED25519_PRIVATE_KEY - Ed25519 signing key (PKCS#8 DER base64 or 64-char hex seed) for KerneLab Pro (Secret)
+ *   KERNELAB_LICENSES           - Optional Cloudflare KV namespace binding (falls back to GitHub Draft Release asset)
+ *   KERNELAB_LICENSE_REPO       - Repo hosting kernelab-pro-licenses draft asset (default: "tekocheng/kernelab")
+ *   PRO_CONTACT_LABEL           - Support/payment contact label (default: "617373686f6c65")
+ *   PRO_PURCHASE_URL            - Public purchase/info URL (default: "https://github.com/tekocheng/kernelab-releases")
+ *   PRO_PRICE_HINT              - Optional price hint text returned by GET /api/license/config
  */
 
 import {
@@ -80,6 +86,29 @@ import {
 } from "./src/changelog.js";
 import { createCron } from "./src/cron.js";
 import { createHandlers } from "./src/handlers.js";
+import {
+  createLicenseManager,
+  DEFAULT_LICENSE_REPO,
+  DEFAULT_CONTACT_LABEL,
+  DEFAULT_PURCHASE_URL,
+  DEFAULT_MAX_DEVICES,
+  LICENSE_COMMANDS,
+  licenseRepoFromEnv,
+  normalizeLicenseKey,
+  normalizeDeviceHash,
+  maskLicenseKey,
+  generateLicenseKey,
+  base64UrlEncode,
+  extractLicenseKeyFromToken,
+  parseEd25519PrivateKeyToPkcs8,
+  buildCanonicalPayload,
+  signLicenseToken,
+  getLicenseConfig,
+  parseGenKeyCommand,
+  parseSignKeyCommand,
+  parseKeyArgCommand,
+  parseRevokeKeyCommand,
+} from "./src/license.js";
 
 export const DEVICES = ["marble"];
 
@@ -1536,6 +1565,14 @@ function helpText() {
     `  ROMs: ${AOSP_SOURCES.join(", ")}`,
     "- /melt [susfs=stable] [kconfig=ntsync] [nohash] [draft]",
     "- /bouquet [susfs=stable] [kconfig=ntsync] [nohash] [draft]",
+    "",
+    "KerneLab Pro licensing:",
+    "- /genkey [note] [max_devices=2] — Generate a new KLAB Pro license key",
+    "- /signkey <device_hash_64hex> [note] — Create key + signed offline KLAB1 token",
+    "- /keyinfo <key> — Inspect key status, note, bound devices, and revocation",
+    "- /resetkey <key> — Clear bound devices so buyer can move license to a new phone",
+    "- /revokekey <key> [reason] — Revoke a license key with timestamp and reason",
+    "- /listkeys — Summary of total/active/bound/revoked keys and latest 15 entries",
   ].join("\n");
 }
 
@@ -1616,6 +1653,8 @@ const { handleScheduledCron } = createCron({
   summarizeHealth,
 });
 
+const licenseManager = createLicenseManager();
+
 export {
   verifyWebhookSecret,
   getAllowedUserIds,
@@ -1677,6 +1716,27 @@ export {
   renderChangelogPicker,
   formatUpstreamChangelog,
   handleScheduledCron,
+  createLicenseManager,
+  DEFAULT_LICENSE_REPO,
+  DEFAULT_CONTACT_LABEL,
+  DEFAULT_PURCHASE_URL,
+  DEFAULT_MAX_DEVICES,
+  LICENSE_COMMANDS,
+  licenseRepoFromEnv,
+  normalizeLicenseKey,
+  normalizeDeviceHash,
+  maskLicenseKey,
+  generateLicenseKey,
+  base64UrlEncode,
+  extractLicenseKeyFromToken,
+  parseEd25519PrivateKeyToPkcs8,
+  buildCanonicalPayload,
+  signLicenseToken,
+  getLicenseConfig,
+  parseGenKeyCommand,
+  parseSignKeyCommand,
+  parseKeyArgCommand,
+  parseRevokeKeyCommand,
 };
 
 const { handleMessage, handleCallback } = createHandlers({
@@ -1687,6 +1747,7 @@ const { handleMessage, handleCallback } = createHandlers({
   opsHealth,
   releasesDiff,
   changelog,
+  licenseManager,
   getBuildPreset,
   renderPresetsMenu,
   renderPresetConfirm,
@@ -1708,6 +1769,11 @@ const { handleMessage, handleCallback } = createHandlers({
 
 export default {
   async fetch(request, env) {
+    const url = new URL(request.url);
+    const pathname = url.pathname.replace(/\/+$/, "") || "/";
+    if (pathname === "/api/license" || pathname.startsWith("/api/license/")) {
+      return licenseManager.handleLicenseApiRequest(request, env);
+    }
     if (request.method === "GET") {
       return new Response("kernel-builder telegram bot ok", { status: 200 });
     }

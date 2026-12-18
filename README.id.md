@@ -21,6 +21,7 @@ Pemisahan operasional bot dan polling berita berkala dari `tekocheng/kernel-buil
   - Juga menjadi sumber live untuk **Latest APK & Tools Directory** di GitHub Pages Hub `kernel-builder` (`https://raw.githubusercontent.com/tekocheng/telegram-artifact/main/config/news-feeds.json`).
 - **Cloudflare Worker Admin Bot (`bot/worker.js` + `bot/src/*.js`)**:
   - Di-deploy otomatis lewat [`.github/workflows/deploy-bot.yml`](.github/workflows/deploy-bot.yml) ke Cloudflare Worker `tekocheng-lab` (`bot/wrangler.toml`).
+  - Juga melayani **API Lisensi Offline KerneLab Pro** (`bot/src/license.js`: `/api/license/config`, `/api/license/activate`, `/api/license/verify`) dan perintah admin Telegram (`/genkey`, `/signkey`, `/keyinfo`, `/resetkey`, `/revokekey`, `/listkeys`) dengan penyimpanan Cloudflare KV opsional (`KERNELAB_LICENSES`) atau fallback otomatis GitHub Draft Release (`kernelab-pro-licenses`).
 
 ---
 
@@ -53,6 +54,11 @@ Pemisahan operasional bot dan polling berita berkala dari `tekocheng/kernel-buil
 | `GH_REPO` | Text *(opsional)* | `tekocheng/kernel-builder` (default). |
 | `TELEGRAM_REPO` | Text *(opsional)* | `tekocheng/telegram-artifact` (default). |
 | `NEWS_CRON_ENABLED` | Text *(opsional)* | Isi `false` untuk menjeda Worker Cron saja. |
+| `LICENSE_ED25519_PRIVATE_KEY` | Secret *(opsional)* | Kunci privat Ed25519 (PKCS#8 DER base64 atau seed 64-char hex) untuk token offline KerneLab Pro. |
+| `KERNELAB_LICENSE_REPO` | Text *(opsional)* | `tekocheng/kernelab` (repo default fallback Draft Release `kernelab-pro-licenses`). |
+| `PRO_CONTACT_LABEL` | Text *(opsional)* | Label kontak dukungan/pembelian (default: `617373686f6c65`). |
+| `PRO_PURCHASE_URL` | Text *(opsional)* | Tautan pembelian/info (default: `https://github.com/tekocheng/kernelab-releases`). |
+| `PRO_PRICE_HINT` | Text *(opsional)* | Keterangan harga opsional pada `/api/license/config`. |
 
 ---
 

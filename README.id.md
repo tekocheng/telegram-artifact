@@ -55,7 +55,7 @@ Pemisahan operasional bot dan polling berita berkala dari `tekocheng/kernel-buil
 | `TELEGRAM_REPO` | Text *(opsional)* | `tekocheng/telegram-artifact` (default). |
 | `NEWS_CRON_ENABLED` | Text *(opsional)* | Isi `false` untuk menjeda Worker Cron saja. |
 | `LICENSE_ED25519_PRIVATE_KEY` | Secret *(opsional)* | Kunci privat Ed25519 (PKCS#8 DER base64 atau seed 64-char hex) untuk token offline KerneLab Pro. |
-| `KERNELAB_LICENSE_REPO` | Text *(opsional)* | `tekocheng/kernelab` (repo default fallback Draft Release `kernelab-pro-licenses`). |
+| `KERNELAB_LICENSE_REPO` | Text *(opsional)* | `TELEGRAM_REPO` / `tekocheng/telegram-artifact` (repo default fallback Draft Release `kernelab-pro-licenses`). |
 | `PRO_CONTACT_LABEL` | Text *(opsional)* | Label kontak dukungan/pembelian (default: `617373686f6c65`). |
 | `PRO_PURCHASE_URL` | Text *(opsional)* | Tautan pembelian/info (default: `https://github.com/tekocheng/kernelab-releases`). |
 | `PRO_PRICE_HINT` | Text *(opsional)* | Keterangan harga opsional pada `/api/license/config`. |

@@ -16,7 +16,7 @@
  *   NEWS_CRON_ENABLED           - Set to "false" to pause Worker Cron dispatch of news-feed.yml
  *   LICENSE_ED25519_PRIVATE_KEY - Ed25519 signing key (PKCS#8 DER base64 or 64-char hex seed) for KerneLab Pro (Secret)
  *   KERNELAB_LICENSES           - Optional Cloudflare KV namespace binding (falls back to GitHub Draft Release asset)
- *   KERNELAB_LICENSE_REPO       - Repo hosting kernelab-pro-licenses draft asset (default: "tekocheng/kernelab")
+ *   KERNELAB_LICENSE_REPO       - Repo hosting kernelab-pro-licenses draft asset (default: TELEGRAM_REPO / "tekocheng/telegram-artifact")
  *   PRO_CONTACT_LABEL           - Support/payment contact label (default: "617373686f6c65")
  *   PRO_PURCHASE_URL            - Public purchase/info URL (default: "https://github.com/tekocheng/kernelab-releases")
  *   PRO_PRICE_HINT              - Optional price hint text returned by GET /api/license/config

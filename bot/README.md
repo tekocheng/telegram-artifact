@@ -45,7 +45,7 @@ To ensure strangers cannot trigger builds on your repository, the bot only respo
 | `GH_REPO` | **Text** | `tekocheng/kernel-builder` |
 | `TELEGRAM_REPO` | **Text** *(optional)* | `tekocheng/telegram-artifact` (default; hosts `news-feed.yml`, `config/news-feeds.json`, and `telegram-news-state`) |
 | `LICENSE_ED25519_PRIVATE_KEY` | **Secret** *(for KerneLab Pro)* | Ed25519 signing key in PKCS#8 DER base64 (48 bytes) or 64-char hex raw 32-byte seed |
-| `KERNELAB_LICENSE_REPO` | **Text** *(optional)* | `tekocheng/kernelab` (default repo for fallback `kernelab-pro-licenses` Draft Release `licenses.json` asset when KV is not bound) |
+| `KERNELAB_LICENSE_REPO` | **Text** *(optional)* | `TELEGRAM_REPO` / `tekocheng/telegram-artifact` (default repo for fallback `kernelab-pro-licenses` Draft Release `licenses.json` asset when KV is not bound) |
 | `PRO_CONTACT_LABEL` | **Text** *(optional)* | Support/order contact label returned by `/api/license/config` (default: `617373686f6c65`) |
 | `PRO_PURCHASE_URL` | **Text** *(optional)* | Public purchase/info URL returned by `/api/license/config` (default: `https://github.com/tekocheng/kernelab-releases`) |
 | `PRO_PRICE_HINT` | **Text** *(optional)* | Optional price label returned by `/api/license/config` |

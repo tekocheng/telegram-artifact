@@ -9,10 +9,11 @@
  * Storage:
  *   1. Cloudflare KV binding `env.KERNELAB_LICENSES` when bound.
  *   2. Automatic fallback to GitHub Draft Release JSON asset (`kernelab-pro-licenses` / `licenses.json`)
- *      in `env.KERNELAB_LICENSE_REPO || "tekocheng/kernelab"` using `env.GH_TOKEN`.
+ *      in `env.KERNELAB_LICENSE_REPO || env.TELEGRAM_REPO || "tekocheng/telegram-artifact"` using `env.GH_TOKEN`.
  */
 
 import {
+  DEFAULT_TELEGRAM_REPO,
   EMOJI_STRIP_RE,
   LICENSE_STATE_TAG,
   USER_AGENT,
@@ -21,7 +22,7 @@ import {
   sanitizeError,
 } from "./core.js";
 
-export const DEFAULT_LICENSE_REPO = "tekocheng/kernelab";
+export const DEFAULT_LICENSE_REPO = DEFAULT_TELEGRAM_REPO;
 export const DEFAULT_CONTACT_LABEL = "617373686f6c65";
 export const DEFAULT_PURCHASE_URL = "https://github.com/tekocheng/kernelab-releases";
 export const DEFAULT_MAX_DEVICES = 2;
@@ -60,7 +61,9 @@ function safeString(value) {
 }
 
 export function licenseRepoFromEnv(env) {
-  let raw = String((env && env.KERNELAB_LICENSE_REPO) || DEFAULT_LICENSE_REPO).trim();
+  const override = env && env.KERNELAB_LICENSE_REPO;
+  const fallback = env && env.TELEGRAM_REPO;
+  let raw = String(override || fallback || DEFAULT_LICENSE_REPO).trim();
   if (!raw) return DEFAULT_LICENSE_REPO;
   raw = raw
     .replace(/^https?:\/\/(?:www\.)?github\.com\//i, "")

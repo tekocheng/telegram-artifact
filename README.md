@@ -55,7 +55,7 @@ Separating Telegram operations and periodic news polling from `tekocheng/kernel-
 | `TELEGRAM_REPO` | Text *(optional)* | `tekocheng/telegram-artifact` (default). |
 | `NEWS_CRON_ENABLED` | Text *(optional)* | Set to `false` to pause Worker Cron only. |
 | `LICENSE_ED25519_PRIVATE_KEY` | Secret *(optional)* | Ed25519 signing key (PKCS#8 DER base64 or 64-char hex seed) for KerneLab Pro offline tokens. |
-| `KERNELAB_LICENSE_REPO` | Text *(optional)* | `tekocheng/kernelab` (default repo for fallback `kernelab-pro-licenses` Draft Release asset). |
+| `KERNELAB_LICENSE_REPO` | Text *(optional)* | `TELEGRAM_REPO` / `tekocheng/telegram-artifact` (default repo for fallback `kernelab-pro-licenses` Draft Release asset). |
 | `PRO_CONTACT_LABEL` | Text *(optional)* | Support/order contact label (default: `617373686f6c65`). |
 | `PRO_PURCHASE_URL` | Text *(optional)* | Purchase/info URL (default: `https://github.com/tekocheng/kernelab-releases`). |
 | `PRO_PRICE_HINT` | Text *(optional)* | Optional price hint string returned by `/api/license/config`. |

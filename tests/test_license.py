@@ -440,28 +440,28 @@ class LicenseBackendTests(unittest.TestCase):
               const method = (init.method || 'GET').toUpperCase();
               ghCalls.push({{ method, url: u }});
 
-              if (method === 'GET' && u.includes('/repos/tekocheng/kernelab/releases?per_page=100')) {{
+              if (method === 'GET' && u.includes('/repos/tekocheng/telegram-artifact/releases?per_page=100')) {{
                 return new Response(JSON.stringify(release ? [release] : []), {{ status: 200 }});
               }}
-              if (method === 'POST' && u.endsWith('/repos/tekocheng/kernelab/releases')) {{
+              if (method === 'POST' && u.endsWith('/repos/tekocheng/telegram-artifact/releases')) {{
                 const payload = JSON.parse(init.body);
                 release = {{
                   id: 501,
                   tag_name: payload.tag_name,
                   draft: payload.draft,
-                  upload_url: 'https://uploads.github.com/repos/tekocheng/kernelab/releases/501/assets{{?name,label}}',
+                  upload_url: 'https://uploads.github.com/repos/tekocheng/telegram-artifact/releases/501/assets{{?name,label}}',
                   assets: [],
                 }};
                 return new Response(JSON.stringify(release), {{ status: 201 }});
               }}
-              if (method === 'GET' && u.includes('/repos/tekocheng/kernelab/releases/assets/')) {{
+              if (method === 'GET' && u.includes('/repos/tekocheng/telegram-artifact/releases/assets/')) {{
                 return new Response(assetContent || '', {{ status: 200 }});
               }}
-              if (method === 'DELETE' && u.includes('/repos/tekocheng/kernelab/releases/assets/')) {{
+              if (method === 'DELETE' && u.includes('/repos/tekocheng/telegram-artifact/releases/assets/')) {{
                 if (release) release.assets = [];
                 return new Response(null, {{ status: 204 }});
               }}
-              if (method === 'POST' && u.startsWith('https://uploads.github.com/repos/tekocheng/kernelab/releases/501/assets?name=licenses.json')) {{
+              if (method === 'POST' && u.startsWith('https://uploads.github.com/repos/tekocheng/telegram-artifact/releases/501/assets?name=licenses.json')) {{
                 nextAssetId += 1;
                 assetContent = String(init.body || '');
                 release.assets = [{{ id: nextAssetId, name: 'licenses.json' }}];
@@ -522,7 +522,7 @@ class LicenseBackendTests(unittest.TestCase):
             console.log(JSON.stringify({{
               draftTag: release && release.tag_name,
               draftFlag: release && release.draft,
-              genStoreLabel: genView.text.includes('GitHub Draft (tekocheng/kernelab)'),
+              genStoreLabel: genView.text.includes('GitHub Draft (tekocheng/telegram-artifact)'),
               act1Status: act1.status,
               act1Bound: act1Body.bound_devices,
               act1RepeatStatus: act1Repeat.status,
@@ -832,7 +832,7 @@ class LicenseBackendTests(unittest.TestCase):
               id: 700,
               tag_name: 'kernelab-pro-licenses',
               draft: true,
-              upload_url: 'https://uploads.github.com/repos/tekocheng/kernelab/releases/700/assets{{?name,label}}',
+              upload_url: 'https://uploads.github.com/repos/tekocheng/telegram-artifact/releases/700/assets{{?name,label}}',
               assets: [{{ id: 701, name: 'licenses.json' }}],
             }};
             let redirectAuthHeader = 'UNSET';
@@ -853,17 +853,17 @@ class LicenseBackendTests(unittest.TestCase):
               const u = String(url);
               const method = (init.method || 'GET').toUpperCase();
               const hdrs = new Headers(init.headers || {{}});
-              if (method === 'GET' && u.includes('/repos/tekocheng/kernelab/releases?per_page=100')) {{
+              if (method === 'GET' && u.includes('/repos/tekocheng/telegram-artifact/releases?per_page=100')) {{
                 return new Response(JSON.stringify([ghRelease]), {{ status: 200 }});
               }}
-              if (method === 'GET' && u.includes('/repos/tekocheng/kernelab/releases/assets/701')) {{
+              if (method === 'GET' && u.includes('/repos/tekocheng/telegram-artifact/releases/assets/701')) {{
                 return new Response(null, {{ status: 302, headers: {{ Location: redirectTarget }} }});
               }}
               if (method === 'GET' && u.startsWith('https://objects.githubusercontent.com/')) {{
                 redirectAuthHeader = hdrs.get('Authorization');
                 return new Response(seededAsset, {{ status: 200 }});
               }}
-              if (method === 'DELETE' && u.includes('/repos/tekocheng/kernelab/releases/assets/')) {{
+              if (method === 'DELETE' && u.includes('/repos/tekocheng/telegram-artifact/releases/assets/')) {{
                 return new Response(null, {{ status: 204 }});
               }}
               if (method === 'POST' && u.startsWith('https://uploads.github.com/')) {{
@@ -935,6 +935,35 @@ class LicenseBackendTests(unittest.TestCase):
         self.assertIsNone(out["redirectAuthHeader"])
         self.assertEqual(out["uploadAttempts"], 2)
         self.assertEqual(out["ssrfStatus"], 503)
+
+    def test_license_repo_resolution_defaults_to_telegram_repo(self) -> None:
+        out = self.run_node(
+            f"""
+            import {{
+              DEFAULT_LICENSE_REPO,
+              licenseRepoFromEnv,
+            }} from {json.dumps(str(ROOT / "bot" / "src" / "license.js"))};
+
+            console.log(JSON.stringify({{
+              defaultRepo: DEFAULT_LICENSE_REPO,
+              emptyEnv: licenseRepoFromEnv({{}}),
+              telegramEnv: licenseRepoFromEnv({{ TELEGRAM_REPO: 'tekocheng/custom-tg' }}),
+              explicitOverride: licenseRepoFromEnv({{
+                TELEGRAM_REPO: 'tekocheng/custom-tg',
+                KERNELAB_LICENSE_REPO: 'tekocheng/custom-lic',
+              }}),
+              normalizedUrl: licenseRepoFromEnv({{
+                KERNELAB_LICENSE_REPO: 'https://github.com/tekocheng/custom-lic.git',
+              }}),
+            }}));
+            """
+        )
+
+        self.assertEqual(out["defaultRepo"], "tekocheng/telegram-artifact")
+        self.assertEqual(out["emptyEnv"], "tekocheng/telegram-artifact")
+        self.assertEqual(out["telegramEnv"], "tekocheng/custom-tg")
+        self.assertEqual(out["explicitOverride"], "tekocheng/custom-lic")
+        self.assertEqual(out["normalizedUrl"], "tekocheng/custom-lic")
 
 
 if __name__ == "__main__":

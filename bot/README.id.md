@@ -44,7 +44,7 @@ Supaya orang lain tidak bisa memicu build di repo kamu, bot hanya merespons User
 | `GH_REPO` | **Text** | `tekocheng/kernel-builder` |
 | `TELEGRAM_REPO` | **Text** *(opsional)* | `tekocheng/telegram-artifact` (default; menyimpan `news-feed.yml`, `config/news-feeds.json`, dan `telegram-news-state`) |
 | `LICENSE_ED25519_PRIVATE_KEY` | **Secret** *(untuk KerneLab Pro)* | Kunci privat Ed25519 dalam format PKCS#8 DER base64 (48 byte) atau seed mentah 64 karakter hex |
-| `KERNELAB_LICENSE_REPO` | **Text** *(opsional)* | `tekocheng/kernelab` (repo default untuk fallback Draft Release `kernelab-pro-licenses` dengan aset `licenses.json` bila KV belum di-bind) |
+| `KERNELAB_LICENSE_REPO` | **Text** *(opsional)* | `TELEGRAM_REPO` / `tekocheng/telegram-artifact` (repo default untuk fallback Draft Release `kernelab-pro-licenses` dengan aset `licenses.json` bila KV belum di-bind) |
 | `PRO_CONTACT_LABEL` | **Text** *(opsional)* | Label kontak dukungan/pembelian pada `/api/license/config` (default: `617373686f6c65`) |
 | `PRO_PURCHASE_URL` | **Text** *(opsional)* | Tautan pembelian/info publik pada `/api/license/config` (default: `https://github.com/tekocheng/kernelab-releases`) |
 | `PRO_PRICE_HINT` | **Text** *(opsional)* | Keterangan harga opsional pada `/api/license/config` |

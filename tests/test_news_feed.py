@@ -707,8 +707,9 @@ class TestNewsFeedOrchestrationAndSafety(unittest.TestCase):
                     validate_mod.validate_news_feeds(bad)
 
         by_id = {f["id"]: f for f in cfg["feeds"]}
-        self.assertEqual(len(cfg["feeds"]), 28)
+        self.assertEqual(len(cfg["feeds"]), 29)
         for new_id in (
+            "bianca-66",
             "zygisk-next",
             "brene",
             "morphe-manager",

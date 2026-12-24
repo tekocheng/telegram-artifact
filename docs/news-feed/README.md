@@ -75,6 +75,7 @@ The Worker Cron uses the same `GH_TOKEN` (`Actions: Read and write`), `GH_REPO` 
 | `aospa-modules` | `github_commits` | `aospa-shadedark/android_kernel_xiaomi_sm8450-modules` (`calcite`) | No | Yes | Tracks AOSPA sm8450 modules commits with burst grouping. |
 | `evox-66` | `github_commits` | `Evolution-X-Devices/kernel_xiaomi_sm8450` (`cnb-6.6`) | No | Yes | Tracks Evolution X 6.6 kernel commits with burst grouping. |
 | `pixelos-66` | `github_commits` | `tgiraud2007/android_kernel_xiaomi_sm8450-6.6` (`seventeen`) | No | Yes | Tracks PixelOS 6.6 kernel commits with burst grouping. |
+| `bianca-66` | `github_commits` | `nekoshirro/platform_kernel_xiaomi_marble` (`17-6.6`) | No | Yes | Tracks Bianca Project AOSPA 6.6 kernel commits with burst grouping. |
 | `pzqqt-marble-ci` | `github_actions` | `Pzqqt/android_kernel_xiaomi_marble` (`.github/workflows/build.yml`) | No | Yes | Tracks successful CI runs with duration & artifacts. |
 | `phoronix-linux` | `rss` | `https://www.phoronix.com/rss.php` | No | Yes | Keyword-filtered Linux/kernel news with caption-safe image preview. |
 | `kernel-org` | `rss` | `https://www.kernel.org/feeds/kdist.xml` | No | Yes | Branch-aware mainline/stable/5.10/6.6/6.12 kernel releases. |
@@ -108,7 +109,7 @@ Every feed requires:
 - `title`: display title string.
 - `enabled`: boolean (`true` / `false`).
 
-Optional common fields: `hashtags` (`["#Tag"]`), `directory` (`bool`, releases only), `respect_quiet_hours` (`bool`), `topic_id` (`""` or numeric string), `max_posts_per_run` (`int > 0`), `admin_build_actions` (array of 1-tap Admin DM actions: `build-aospa`, `build-aospa-lkm`, `build-evox`, `preflight-aospa`, `preflight-evox`, `preflight-pixelos`, `check-updates`).
+Optional common fields: `hashtags` (`["#Tag"]`), `directory` (`bool`, releases only), `respect_quiet_hours` (`bool`), `topic_id` (`""` or numeric string), `max_posts_per_run` (`int > 0`), `admin_build_actions` (array of 1-tap Admin DM actions: `build-aospa`, `build-aospa-lkm`, `build-evox`, `preflight-aospa`, `preflight-evox`, `preflight-pixelos`, `preflight-bianca`, `check-updates`).
 
 Adapter-specific options:
 - **`github_release`**: `repo` (`owner/repo`), `include_prerelease`, `highlight_apk`, `apk_regex`, `assets_inline_max`, `include_highlights` (`bool`), `highlights_max_lines` (`int > 0`), `tag_include_regex`, `tag_exclude_regex`, `tag_display_strip_prefix`, `tag_display_prefix`, `extra_links` (`[{label, text, url}]`).

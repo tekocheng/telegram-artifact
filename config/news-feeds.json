@@ -232,6 +232,19 @@
       "max_posts_per_run": 1
     },
     {
+      "id": "bianca-66",
+      "type": "github_commits",
+      "repo": "nekoshirro/platform_kernel_xiaomi_marble",
+      "branch": "17-6.6",
+      "title": "Bianca Project 6.6 Kernel Update",
+      "enabled": true,
+      "respect_quiet_hours": true,
+      "group_commits": true,
+      "hashtags": ["#BiancaProject", "#AOSPA", "#Kernel66", "#marble"],
+      "admin_build_actions": ["preflight-bianca"],
+      "max_posts_per_run": 1
+    },
+    {
       "id": "pzqqt-marble-ci",
       "type": "github_actions",
       "repo": "Pzqqt/android_kernel_xiaomi_marble",

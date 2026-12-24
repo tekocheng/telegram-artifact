@@ -20,7 +20,7 @@ import {
 } from "./releases_diff.js";
 
 const DEFAULT_CHANGELOG_CATALOG = Object.freeze({
-  aospSources: Object.freeze(["evolutionx", "pixelos", "lineage", "crdroid", "infinityx", "lunaris"]),
+  aospSources: Object.freeze(["evolutionx", "pixelos", "bianca", "lineage", "crdroid", "infinityx", "lunaris"]),
   lkmBranches: Object.freeze(["calcite", "beryl", "vauxite"]),
   preflightAllowedSources: new Set(["aospa-shadedark"]),
   defaultState: (kind = "a") => ({ kind, src: 0, m: 15, s: "l", nm: "d", d: 1, l: "f", sc: "i", h: 0, dr: 0, tw: 0, k: 0 }),
@@ -185,6 +185,11 @@ export const FALLBACK_UPSTREAM_SOURCES = {
     repo: "tgiraud2007/android_kernel_xiaomi_sm8450-6.6",
     ref: "seventeen",
   },
+  bianca: {
+    display: "Bianca Project",
+    repo: "nekoshirro/platform_kernel_xiaomi_marble",
+    ref: "17-6.6",
+  },
   lineage: {
     display: "LineageOS",
     repo: "LineageOS/android_kernel_xiaomi_sm8450",
@@ -296,6 +301,9 @@ export function parseChangelogTarget(rawText, sourcesMap = null, opts = {}) {
     pixel: "pixelos",
     "pixel-os": "pixelos",
     pixelos: "pixelos",
+    bianca: "bianca",
+    "bianca-project": "bianca",
+    biancaproject: "bianca",
     los: "lineage",
     lineage: "lineage",
     lineageos: "lineage",
@@ -310,7 +318,7 @@ export function parseChangelogTarget(rawText, sourcesMap = null, opts = {}) {
   const canonical = aliasMap[rawFirst];
   if (!canonical || !table[canonical]) {
     return {
-      error: `Unknown ROM '${rawFirst}'. Use: aospa, lkm [calcite|beryl|vauxite], evolutionx, pixelos, lineage, crdroid, infinityx, lunaris, melt, bouquet.`,
+      error: `Unknown ROM '${rawFirst}'. Use: aospa, lkm [calcite|beryl|vauxite], evolutionx, pixelos, bianca, lineage, crdroid, infinityx, lunaris, melt, bouquet.`,
     };
   }
 
@@ -420,6 +428,7 @@ export function renderChangelogPicker() {
         [
           { text: "InfinityX", callback_data: "cl:v:infinityx" },
           { text: "Lunaris", callback_data: "cl:v:lunaris" },
+          { text: "Bianca", callback_data: "cl:v:bianca" },
         ],
         [
           { text: "Melt", callback_data: "cl:v:melt" },

@@ -63,6 +63,7 @@ ADMIN_BUILD_ACTION_BUTTONS: dict[str, tuple[str, str]] = {
     "preflight-aospa": ("Pre-Flight AOSPA", "cl:pf:aospa-shadedark"),
     "preflight-evox": ("Pre-Flight EvoX", "cl:pf:evolutionx"),
     "preflight-pixelos": ("Pre-Flight PixelOS", "cl:pf:pixelos"),
+    "preflight-bianca": ("Pre-Flight Bianca", "cl:pf:bianca"),
     "check-updates": ("Check SUSFS Pins", "ops:ask:check-updates"),
 }
 

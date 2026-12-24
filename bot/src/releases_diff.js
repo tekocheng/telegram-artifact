@@ -27,6 +27,8 @@ export const DEFAULT_SOURCE_KEY_TO_ROM = Object.freeze({
   evox: "Evolution X",
   pixelos: "PixelOS",
   "pixel-os": "PixelOS",
+  bianca: "Bianca Project",
+  "bianca-project": "Bianca Project",
   lineage: "LineageOS",
   los: "LineageOS",
   crdroid: "crDroid",
@@ -41,6 +43,7 @@ export const DEFAULT_SOURCE_KEY_TO_ROM = Object.freeze({
 export const RELEASE_ROM_ORDER = [
   "AOSPA",
   "AOSPA LKM",
+  "Bianca Project",
   "Evolution X",
   "PixelOS",
   "LineageOS",
@@ -72,6 +75,7 @@ export function classifyReleaseRom(rel, sourceKeyToRom = DEFAULT_SOURCE_KEY_TO_R
   const hay = `${rel && rel.tag_name ? rel.tag_name : ""} ${rel && rel.name ? rel.name : ""} ${assets}`.toLowerCase();
   const heuristics = [
     ["AOSPA LKM", ["aospa-lkm", "kernelsu-lkm", "lkm-calcite", "lkm-beryl", "lkm-vauxite"]],
+    ["Bianca Project", ["bianca", "bianca-project"]],
     ["AOSPA", ["aospa", "calcite"]],
     ["Evolution X", ["evolutionx", "evolution-x", "evox"]],
     ["PixelOS", ["pixelos", "pixel-os"]],

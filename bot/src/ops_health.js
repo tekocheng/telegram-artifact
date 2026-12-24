@@ -673,6 +673,8 @@ function matchesStatsWorkflowFilter(wfName, filterLow) {
     filterLow === "evolutionx" ||
     filterLow === "evolution-x" ||
     filterLow === "pixelos" ||
+    filterLow === "bianca" ||
+    filterLow === "bianca-project" ||
     filterLow === "los" ||
     filterLow === "lineage" ||
     filterLow === "crdroid" ||

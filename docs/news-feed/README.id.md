@@ -75,6 +75,7 @@ Worker Cron memakai `GH_TOKEN` (`Actions: Read and write`), `GH_REPO` (default `
 | `aospa-modules` | `github_commits` | `aospa-shadedark/android_kernel_xiaomi_sm8450-modules` (`calcite`) | Tidak | Ya | Pelacak commit modul AOSPA sm8450 (`calcite`). |
 | `evox-66` | `github_commits` | `Evolution-X-Devices/kernel_xiaomi_sm8450` (`cnb-6.6`) | Tidak | Ya | Pelacak commit kernel Evolution X 6.6 (`cnb-6.6`). |
 | `pixelos-66` | `github_commits` | `tgiraud2007/android_kernel_xiaomi_sm8450-6.6` (`seventeen`) | Tidak | Ya | Pelacak commit kernel PixelOS 6.6 (`seventeen`). |
+| `bianca-66` | `github_commits` | `nekoshirro/platform_kernel_xiaomi_marble` (`17-6.6`) | Tidak | Ya | Pelacak commit kernel Bianca Project AOSPA 6.6 (`17-6.6`). |
 | `pzqqt-marble-ci` | `github_actions` | `Pzqqt/android_kernel_xiaomi_marble` (`.github/workflows/build.yml`) | Tidak | Ya | Pelacak build CI sukses beserta durasi & nama artefak. |
 | `phoronix-linux` | `rss` | `https://www.phoronix.com/rss.php` | Tidak | Ya | Berita Linux/kernel tersaring kata kunci beserta preview aman. |
 | `kernel-org` | `rss` | `https://www.kernel.org/feeds/kdist.xml` | Tidak | Ya | Rilis kernel mainline/stable/5.10/6.6/6.12 per cabang. |
@@ -108,7 +109,7 @@ Field wajib tiap item `feeds`:
 - `title`: judul tampilan.
 - `enabled`: boolean (`true` / `false`).
 
-Field opsional umum: `hashtags`, `directory` *(khusus release)*, `respect_quiet_hours`, `topic_id`, `max_posts_per_run`, `admin_build_actions` (daftar tombol 1-tap DM Admin: `build-aospa`, `build-aospa-lkm`, `build-evox`, `preflight-aospa`, `preflight-evox`, `preflight-pixelos`, `check-updates`).
+Field opsional umum: `hashtags`, `directory` *(khusus release)*, `respect_quiet_hours`, `topic_id`, `max_posts_per_run`, `admin_build_actions` (daftar tombol 1-tap DM Admin: `build-aospa`, `build-aospa-lkm`, `build-evox`, `preflight-aospa`, `preflight-evox`, `preflight-pixelos`, `preflight-bianca`, `check-updates`).
 
 Field khusus adapter:
 - **`github_release`**: `repo` (`owner/repo`), `include_prerelease`, `highlight_apk`, `apk_regex`, `assets_inline_max`, `include_highlights` (`bool`), `highlights_max_lines` (`int > 0`), `tag_include_regex`, `tag_exclude_regex`, `tag_display_strip_prefix`, `tag_display_prefix`, `extra_links` (`[{label, text, url}]`).

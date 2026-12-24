@@ -115,6 +115,7 @@ export const DEVICES = ["marble"];
 export const AOSP_SOURCES = [
   "evolutionx",
   "pixelos",
+  "bianca",
   "lineage",
   "crdroid",
   "infinityx",
@@ -810,7 +811,7 @@ export function parseQuickCommand(cmd, argsText) {
   let managerSet = false;
   let kconfigTokens = [];
 
-  const aospAlias = { evox: "evolutionx", "evolution-x": "evolutionx", los: "lineage", "pixel-os": "pixelos" };
+  const aospAlias = { evox: "evolutionx", "evolution-x": "evolutionx", los: "lineage", "pixel-os": "pixelos", "bianca-project": "bianca" };
 
   if (cmd === "aospa") {
     st = defaultState("p");
@@ -1239,6 +1240,7 @@ export function parseDryRunCommand(argsText) {
     "evolution-x": "evolutionx",
     los: "lineage",
     "pixel-os": "pixelos",
+    "bianca-project": "bianca",
   };
 
   if (tokens.length > 0 && !tokens[0].includes("=")) {
@@ -1359,6 +1361,7 @@ export function parsePreflightCommand(argsText) {
     "evolution-x": "evolutionx",
     los: "lineage",
     "pixel-os": "pixelos",
+    "bianca-project": "bianca",
   };
   const validSources = new Set(["aospa-shadedark", ...AOSP_SOURCES]);
   const kconfigParts = [];
@@ -1434,6 +1437,8 @@ const SOURCE_KEY_TO_ROM = {
   evox: "Evolution X",
   pixelos: "PixelOS",
   "pixel-os": "PixelOS",
+  bianca: "Bianca Project",
+  "bianca-project": "Bianca Project",
   lineage: "LineageOS",
   los: "LineageOS",
   crdroid: "crDroid",
@@ -1461,6 +1466,7 @@ function parseTestSusfsCommand(rest) {
     evox: "evolutionx",
     "evolution-x": "evolutionx",
     "pixel-os": "pixelos",
+    "bianca-project": "bianca",
   };
   const mgrAliases = {
     ksu: "kernelsu",

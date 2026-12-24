@@ -29,7 +29,7 @@ export async function notifyAdminCronAlert(env, text) {
   }
 }
 
-export function createCron({ parseTokenExpiryHeader: parseExpFn = parseTokenExpiryHeader, summarizeHealth: _summarizeHealth } = {}) {
+export function createCron({ parseTokenExpiryHeader: parseExpFn = parseTokenExpiryHeader } = {}) {
   const resolveTokenExpiry = typeof parseExpFn === "function" ? parseExpFn : parseTokenExpiryHeader;
 
   async function handleScheduledCron(event, env, nowMs = Date.now()) {
@@ -49,6 +49,12 @@ export function createCron({ parseTokenExpiryHeader: parseExpFn = parseTokenExpi
       );
       const expHdr = runsRes.headers && runsRes.headers.get("github-authentication-token-expiration");
       tokenExpiry = resolveTokenExpiry(expHdr, nowMs);
+      if (tokenExpiry && (tokenExpiry.status === "expiring" || tokenExpiry.status === "expired") && new Date(nowMs).getUTCHours() === 2) {
+        await notifyAdminCronAlert(
+          env,
+          `Token Expiry Alert (${repo})\nGH_TOKEN ${tokenExpiry.status.toUpperCase()}: ${tokenExpiry.daysLeft < 0 ? "already expired" : `${tokenExpiry.daysLeft} day(s) remaining`} (expires ${tokenExpiry.isoDate} UTC).`
+        );
+      }
       if (runsRes.ok) {
         const data = await runsRes.json();
         const runs = Array.isArray(data && data.workflow_runs) ? data.workflow_runs : [];
@@ -71,13 +77,6 @@ export function createCron({ parseTokenExpiryHeader: parseExpFn = parseTokenExpi
       }
     } catch {
       // Fail open if run-history pre-check fails transiently.
-    }
-
-    if (tokenExpiry && (tokenExpiry.status === "expiring" || tokenExpiry.status === "expired") && new Date(nowMs).getUTCHours() === 2) {
-      await notifyAdminCronAlert(
-        env,
-        `Token Expiry Alert (${repo})\nGH_TOKEN ${tokenExpiry.status.toUpperCase()}: ${tokenExpiry.daysLeft < 0 ? "already expired" : `${tokenExpiry.daysLeft} day(s) remaining`} (expires ${tokenExpiry.isoDate} UTC).`
-      );
     }
 
     const dispatched = await dispatchWorkflow(env, {

@@ -140,23 +140,6 @@ def safe_url(url: Any) -> str:
     return clean
 
 
-def _self_repo_url_patterns(self_repo: str) -> list[re.Pattern[str]]:
-    clean = str(self_repo or "").strip().strip("/")
-    if not clean or "/" not in clean:
-        return []
-    owner, repo = clean.split("/", 1)
-    return [
-        re.compile(
-            rf"https?://[^\s<>\"']*?(?:github\.com|githubusercontent\.com)/{re.escape(owner)}/{re.escape(repo)}(?:[/?#][^\s<>\"']*)?",
-            re.I,
-        ),
-        re.compile(
-            rf"https?://{re.escape(owner)}\.github\.io/{re.escape(repo)}(?:[/?#][^\s<>\"']*)?",
-            re.I,
-        ),
-    ]
-
-
 def sanitize_public_text(text: str, self_repo: str = "") -> str:  # noqa: ARG001
     """Strip emojis from public Telegram posts (GitHub/Hub URLs permitted)."""
     cleaned = strip_emojis(text)

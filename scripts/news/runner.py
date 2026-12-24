@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import os
 import sys
@@ -128,6 +129,36 @@ def run_news_feed(
     admin_action_sent = False
 
     try:
+        # Prefetch all active feeds concurrently so slow upstream hosts do not stall later feeds.
+        prefetched: dict[str, tuple[list[NewsPost] | None, Exception | None]] = {}
+        active_feeds: list[tuple[dict[str, Any], set[str]]] = []
+        for feed in selected:
+            fid = str(feed["id"])
+            if fid.lower() in muted_set and not force_post:
+                continue
+            prior = feeds_state.get(fid) if isinstance(feeds_state.get(fid), dict) else None
+            seen_set = set(prior.get("seen_ids") or []) if prior else set()
+            active_feeds.append((feed, seen_set))
+
+        if len(active_feeds) > 1:
+            def _fetch_one(item: tuple[dict[str, Any], set[str]]) -> tuple[str, list[NewsPost] | None, BaseException | None]:
+                f, s_set = item
+                try:
+                    return str(f["id"]), _fetch_posts_for_feed(
+                        f,
+                        s_set,
+                        github_token=github_token,
+                        api_getter=api_getter,
+                        raw_getter=raw_getter,
+                        self_repo=self_repo,
+                    ), None
+                except BaseException as exc:  # noqa: BLE001 - defer raising until feed's turn in sequential loop
+                    return str(f["id"]), None, exc
+
+            with ThreadPoolExecutor(max_workers=min(6, len(active_feeds))) as pool:
+                for fid_res, posts_res, err_res in pool.map(_fetch_one, active_feeds):
+                    prefetched[fid_res] = (posts_res, err_res)
+
         for feed in selected:
             fid = str(feed["id"])
             if fid.lower() in muted_set and not force_post:
@@ -142,14 +173,20 @@ def run_news_feed(
             per_feed_cap = int(feed.get("max_posts_per_run") or default_max_per_run)
 
             try:
-                fetched = _fetch_posts_for_feed(
-                    feed,
-                    seen_set,
-                    github_token=github_token,
-                    api_getter=api_getter,
-                    raw_getter=raw_getter,
-                    self_repo=self_repo,
-                )
+                if fid in prefetched:
+                    posts_res, err_res = prefetched[fid]
+                    if err_res is not None:
+                        raise err_res
+                    fetched = posts_res or []
+                else:
+                    fetched = _fetch_posts_for_feed(
+                        feed,
+                        seen_set,
+                        github_token=github_token,
+                        api_getter=api_getter,
+                        raw_getter=raw_getter,
+                        self_repo=self_repo,
+                    )
             except Exception as exc:  # noqa: BLE001 - isolate feed failure so others still run
                 total_failed += 1
                 err_msg = str(exc)[:240]

@@ -20,8 +20,6 @@ export const NEWS_STATE_TAG = "telegram-news-state";
 
 export const LICENSE_STATE_TAG = "kernelab-pro-licenses";
 
-export const PUBLIC_GITHUB_URL_RE = /https?:\/\/[^\s<>"']*?(?:github\.com|githubusercontent\.com|github\.io)[^\s<>"']*/i;
-
 export const EMOJI_STRIP_RE = /[\u{1F000}-\u{1FAFF}\u2139\u2300-\u23FF\u2600-\u27BF\u2B00-\u2BFF\uFE0F]/gu;
 
 export async function timingSafeEqual(a, b) {
@@ -324,16 +322,6 @@ export function normalizeGhRepoSlug(raw) {
 
 export function stripNewsEmojis(text) {
   return String(text || "").replace(/[\u{1F000}-\u{1FAFF}\u2139\u2300-\u23FF\u2600-\u27BF\u2B00-\u2BFF\uFE0E\uFE0F]/gu, "");
-}
-
-export function hasSelfRepoUrl(text, selfRepo) {
-  const clean = String(selfRepo || "").trim().replace(/^\/+|\/+$/g, "");
-  if (!clean || !clean.includes("/")) return false;
-  const [owner, repo] = clean.split("/", 2);
-  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const ghRe = new RegExp(`https?://[^\\s<>"']*?(?:github\\.com|githubusercontent\\.com)/${esc(owner)}/${esc(repo)}(?:[/?#]|$)`, "i");
-  const pagesRe = new RegExp(`https?://${esc(owner)}\\.github\\.io/${esc(repo)}(?:[/?#]|$)`, "i");
-  return ghRe.test(text) || pagesRe.test(text);
 }
 
 export function decodeBase64Utf8(b64) {

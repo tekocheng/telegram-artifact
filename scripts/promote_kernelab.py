@@ -318,12 +318,6 @@ def _is_timeout_error(exc: BaseException) -> bool:
     return "timed out" in str(exc).lower()
 
 
-def _is_retryable_http_error(exc: Exception) -> bool:
-    if isinstance(exc, urllib.error.HTTPError):
-        return exc.code == 429 or 500 <= exc.code < 600
-    return isinstance(exc, (urllib.error.URLError, http.client.HTTPException, TimeoutError, socket.timeout, OSError))
-
-
 def _extract_retry_after(headers: Any = None, body_text: str = "") -> float | None:
     if body_text:
         try:
@@ -346,14 +340,6 @@ def _extract_retry_after(headers: Any = None, body_text: str = "") -> float | No
             except ValueError:
                 pass
     return None
-
-
-def _retry_delay(attempt: int, backoff: float, exc: Exception, body_text: str = "") -> float:
-    if isinstance(exc, urllib.error.HTTPError):
-        ra = _extract_retry_after(exc.headers, body_text)
-        if ra is not None:
-            return ra
-    return max(0.0, backoff * attempt)
 
 
 def parse_validated_telegram_targets(raw_chat_ids: str, default_topic: str = "") -> list[tuple[str, str]]:
@@ -455,92 +441,6 @@ def select_apk_asset(
     )
 
 
-def load_promote_state(state_file: str | Path | None) -> dict[str, Any]:
-    empty: dict[str, Any] = {"v": 1, "promoted": {}}
-    if not state_file:
-        return empty
-    path = Path(state_file)
-    if not path.is_file():
-        return empty
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(raw, dict) and isinstance(raw.get("promoted"), dict):
-            return {"v": int(raw.get("v") or 1), "promoted": dict(raw["promoted"])}
-    except (OSError, json.JSONDecodeError, ValueError):
-        return empty
-    return empty
-
-
-def save_promote_state(state_file: str | Path | None, state: dict[str, Any]) -> None:
-    if not state_file:
-        return
-    path = Path(state_file)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        tmp_path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp_path, path)
-    finally:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
-
-
-def find_promoted_record(
-    state: dict[str, Any],
-    repo: str,
-    tag: str,
-    sha256_hex: str,
-) -> dict[str, Any] | None:
-    promoted = state.get("promoted")
-    if not isinstance(promoted, dict):
-        return None
-    target_sha = str(sha256_hex or "").strip().lower()
-    key = f"{repo}@{tag}"
-    direct = promoted.get(key)
-    if (
-        isinstance(direct, dict)
-        and str(direct.get("repo") or "").strip() == repo
-        and str(direct.get("tag") or "").strip() == tag
-        and str(direct.get("sha256") or "").strip().lower() == target_sha
-    ):
-        return direct
-    for rec in promoted.values():
-        if (
-            isinstance(rec, dict)
-            and str(rec.get("repo") or "").strip() == repo
-            and str(rec.get("tag") or "").strip() == tag
-            and str(rec.get("sha256") or "").strip().lower() == target_sha
-        ):
-            return rec
-    return None
-
-
-def record_promoted_release(
-    state: dict[str, Any],
-    *,
-    repo: str,
-    tag: str,
-    sha256_hex: str,
-    apk_name: str,
-    channel_posts: list[dict[str, Any]],
-) -> dict[str, Any]:
-    promoted = state.setdefault("promoted", {})
-    key = f"{repo}@{tag}"
-    entry = {
-        "repo": repo,
-        "tag": tag,
-        "sha256": str(sha256_hex or "").strip().lower(),
-        "apk_name": apk_name,
-        "promoted_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "targets": channel_posts,
-    }
-    promoted[key] = entry
-    return state
-
-
 def http_get_json(
     url: str,
     token: str = "",
@@ -549,29 +449,14 @@ def http_get_json(
     retries: int = 3,
     backoff: float = 1.5,
 ) -> dict[str, Any]:
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": USER_AGENT,
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    attempts = max(1, retries)
-    last_err: Exception | None = None
-    for attempt in range(1, attempts + 1):
-        req = urllib.request.Request(url, headers=headers, method="GET")
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:
-            if not _is_retryable_http_error(exc) or attempt >= attempts:
-                raise
-            last_err = exc
-            delay = _retry_delay(attempt, backoff, exc)
-            if delay > 0:
-                time.sleep(delay)
-    assert last_err is not None
-    raise last_err
+    return gh_http.http_get_json(
+        url,
+        token=token,
+        timeout=timeout,
+        retries=retries,
+        backoff=backoff,
+        user_agent=USER_AGENT,
+    )
 
 
 def http_download_file(
@@ -592,7 +477,7 @@ def http_download_file(
     for attempt in range(1, attempts + 1):
         req = urllib.request.Request(url, headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp, part_path.open("wb") as out:
+            with gh_http._SAFE_REDIRECT_OPENER.open(req, timeout=timeout) as resp, part_path.open("wb") as out:
                 while True:
                     chunk = resp.read(65536)
                     if not chunk:
@@ -606,10 +491,10 @@ def http_download_file(
                     part_path.unlink()
                 except OSError:
                     pass
-            if not _is_retryable_http_error(exc) or attempt >= attempts:
+            if not gh_http._is_retryable_error(exc) or attempt >= attempts:
                 raise
             last_err = exc
-            delay = _retry_delay(attempt, backoff, exc)
+            delay = gh_http._retry_delay(attempt, backoff, exc)
             if delay > 0:
                 time.sleep(delay)
     assert last_err is not None
@@ -731,8 +616,6 @@ def promote_kernelab_release(
     hub_url: str = DEFAULT_HUB_URL,
     gh_token: str = "",
     dry_run: bool = False,
-    state_file: str | Path | None = None,
-    force: bool = False,
     apk_filter: str = "",
 ) -> dict[str, Any]:
     clean_repo = validate_repo(app_repo)
@@ -794,7 +677,6 @@ def promote_kernelab_release(
             "caption": caption,
             "reply_markup": reply_markup,
             "dry_run": dry_run,
-            "skipped_duplicate": False,
             "channel_message_id": None,
             "channel_link": "",
             "channel_posts": [],
@@ -802,18 +684,6 @@ def promote_kernelab_release(
 
         if dry_run:
             return summary
-
-        state = load_promote_state(state_file)
-        if state_file and not force:
-            existing = find_promoted_record(state, clean_repo, resolved_tag, actual_sha)
-            if existing is not None:
-                prev_targets = existing.get("targets") if isinstance(existing.get("targets"), list) else []
-                summary["skipped_duplicate"] = True
-                summary["channel_posts"] = prev_targets
-                if prev_targets and isinstance(prev_targets[0], dict):
-                    summary["channel_message_id"] = prev_targets[0].get("message_id")
-                    summary["channel_link"] = str(prev_targets[0].get("link") or "")
-                return summary
 
         public_targets = parse_validated_telegram_targets(public_chat_id, topic_id)
         if not bot_token or not public_targets:
@@ -858,17 +728,6 @@ def promote_kernelab_release(
         if channel_posts:
             summary["channel_message_id"] = channel_posts[0]["message_id"]
             summary["channel_link"] = channel_posts[0]["link"]
-
-        if state_file:
-            record_promoted_release(
-                state,
-                repo=clean_repo,
-                tag=resolved_tag,
-                sha256_hex=actual_sha,
-                apk_name=apk_name,
-                channel_posts=channel_posts,
-            )
-            save_promote_state(state_file, state)
 
         public_target_set = set(public_targets)
         admin_targets = [
@@ -919,9 +778,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--chat-id", default=os.environ.get("TELEGRAM_CHAT_ID", ""))
     parser.add_argument("--admin-chat-id", default=os.environ.get("TELEGRAM_ADMIN_CHAT_ID", ""))
     parser.add_argument("--topic-id", default=os.environ.get("TELEGRAM_TOPIC_ID", ""))
-    parser.add_argument("--state-file", default=os.environ.get("KERNELAB_PROMOTE_STATE_FILE", ""))
     parser.add_argument("--apk-pattern", default=os.environ.get("KERNELAB_APK_PATTERN", ""))
-    parser.add_argument("--force", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
@@ -940,8 +797,6 @@ def main(argv: list[str] | None = None) -> int:
             hub_url=args.hub_url,
             gh_token=gh_token,
             dry_run=args.dry_run,
-            state_file=args.state_file.strip() or None,
-            force=args.force,
             apk_filter=args.apk_pattern.strip(),
         )
     except Exception as exc:
@@ -954,11 +809,6 @@ def main(argv: list[str] | None = None) -> int:
         print(res["caption"])
         print("--- DRY RUN BUTTONS ---")
         print(json.dumps(res["reply_markup"], indent=2))
-    elif res.get("skipped_duplicate"):
-        print(
-            f"Skipped duplicate promotion for {res['repo']}@{res['tag']} "
-            f"(SHA-256={res['sha256'][:16]}... already promoted; pass --force to re-post)."
-        )
     else:
         print(f"Published to public channel (message_id={res['channel_message_id']}, link={res['channel_link'] or 'n/a'})")
     return 0

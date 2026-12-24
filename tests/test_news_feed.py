@@ -2310,7 +2310,7 @@ class TestAuditHardeningFixes(unittest.TestCase):
         sb_txt = sb_path.read_text(encoding="utf-8")
         self.assertIn("schedule:", sb_txt)
         self.assertIn("workflow_dispatch:", sb_txt)
-        self.assertIn("group: telegram-news-feed", sb_txt)
+        self.assertIn("group: news-feed", sb_txt)
         self.assertIn("config/news-feeds.json", sb_txt)
         self.assertIsNone(EMOJI_RE.search(sb_txt))
         sb_inputs = set(validate_mod.section_inputs(sb_txt, "workflow_dispatch", "state-backup.yml"))

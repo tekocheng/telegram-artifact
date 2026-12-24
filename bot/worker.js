@@ -1650,7 +1650,6 @@ const {
 
 const { handleScheduledCron } = createCron({
   parseTokenExpiryHeader,
-  summarizeHealth,
 });
 
 const licenseManager = createLicenseManager();

@@ -432,7 +432,7 @@ class LicenseBackendTests(unittest.TestCase):
             // In-memory mock of GitHub Releases + Assets API
             let release = null;
             let nextAssetId = 100;
-            let assetContent = null;
+            const assetContents = new Map();
             const ghCalls = [];
 
             globalThis.fetch = async (url, init = {{}}) => {{
@@ -455,17 +455,21 @@ class LicenseBackendTests(unittest.TestCase):
                 return new Response(JSON.stringify(release), {{ status: 201 }});
               }}
               if (method === 'GET' && u.includes('/repos/tekocheng/telegram-artifact/releases/assets/')) {{
-                return new Response(assetContent || '', {{ status: 200 }});
+                const id = Number(u.split('/').pop());
+                return new Response(assetContents.get(id) || '', {{ status: 200 }});
               }}
               if (method === 'DELETE' && u.includes('/repos/tekocheng/telegram-artifact/releases/assets/')) {{
-                if (release) release.assets = [];
+                const id = Number(u.split('/').pop());
+                if (release) release.assets = release.assets.filter((a) => a.id !== id);
+                assetContents.delete(id);
                 return new Response(null, {{ status: 204 }});
               }}
-              if (method === 'POST' && u.startsWith('https://uploads.github.com/repos/tekocheng/telegram-artifact/releases/501/assets?name=licenses.json')) {{
+              if (method === 'POST' && u.startsWith('https://uploads.github.com/repos/tekocheng/telegram-artifact/releases/501/assets?name=licenses')) {{
+                const name = decodeURIComponent(u.split('?name=')[1]);
                 nextAssetId += 1;
-                assetContent = String(init.body || '');
-                release.assets = [{{ id: nextAssetId, name: 'licenses.json' }}];
-                return new Response(JSON.stringify({{ id: nextAssetId, name: 'licenses.json' }}), {{ status: 201 }});
+                assetContents.set(nextAssetId, String(init.body || ''));
+                release.assets.push({{ id: nextAssetId, name }});
+                return new Response(JSON.stringify({{ id: nextAssetId, name }}), {{ status: 201 }});
               }}
               return new Response('Not Found', {{ status: 404 }});
             }};
@@ -506,8 +510,9 @@ class LicenseBackendTests(unittest.TestCase):
             const uploadsAfterIdempotent = ghCalls.filter((c) => c.url.includes('uploads.github.com')).length;
 
             // Corrupt JSON must fail closed (503) and NOT overwrite assetContent
-            const savedGoodJson = assetContent;
-            assetContent = '{{corrupt-json';
+            const latestId = release.assets[0].id;
+            const savedGoodJson = assetContents.get(latestId);
+            assetContents.set(latestId, '{{corrupt-json');
             const corruptRes = await mgr.handleLicenseApiRequest(
               new Request('https://w.example/api/license/activate', {{
                 method: 'POST',
@@ -545,6 +550,107 @@ class LicenseBackendTests(unittest.TestCase):
         self.assertEqual(out["corruptStatus"], 503)
         self.assertEqual(out["uploadsAfterCorrupt"], out["uploadsAfterIdempotent"])
         self.assertTrue(out["savedHasKey"])
+
+    def test_github_draft_upload_failure_preserves_existing_keys_and_kv_list_uses_metadata(self) -> None:
+        out = self.run_node(
+            f"""
+            import crypto from 'node:crypto';
+            import {{ createLicenseManager }} from {json.dumps(WORKER.as_uri())};
+
+            const {{ privateKey }} = crypto.generateKeyPairSync('ed25519');
+            const pkcs8B64 = privateKey.export({{ type: 'pkcs8', format: 'der' }}).toString('base64');
+
+            // 1. GitHub Draft upload 503 failure must NOT delete existing licenses asset
+            let release = {{
+              id: 601,
+              tag_name: 'kernelab-pro-licenses',
+              draft: true,
+              upload_url: 'https://uploads.github.com/repos/tekocheng/telegram-artifact/releases/601/assets{{?name,label}}',
+              assets: [],
+            }};
+            let nextAssetId = 200;
+            const assetContents = new Map();
+            let failUploads = false;
+
+            globalThis.fetch = async (url, init = {{}}) => {{
+              const u = String(url);
+              const method = (init.method || 'GET').toUpperCase();
+              if (method === 'GET' && u.includes('/repos/tekocheng/telegram-artifact/releases?per_page=100')) {{
+                return new Response(JSON.stringify([release]), {{ status: 200 }});
+              }}
+              if (method === 'GET' && u.includes('/repos/tekocheng/telegram-artifact/releases/assets/')) {{
+                const id = Number(u.split('/').pop());
+                return new Response(assetContents.get(id) || '', {{ status: 200 }});
+              }}
+              if (method === 'DELETE' && u.includes('/repos/tekocheng/telegram-artifact/releases/assets/')) {{
+                const id = Number(u.split('/').pop());
+                release.assets = release.assets.filter((a) => a.id !== id);
+                assetContents.delete(id);
+                return new Response(null, {{ status: 204 }});
+              }}
+              if (method === 'POST' && u.startsWith('https://uploads.github.com/')) {{
+                if (failUploads) {{
+                  return new Response('Service Unavailable', {{ status: 503 }});
+                }}
+                const name = decodeURIComponent(u.split('?name=')[1]);
+                nextAssetId += 1;
+                assetContents.set(nextAssetId, String(init.body || ''));
+                release.assets.push({{ id: nextAssetId, name }});
+                return new Response(JSON.stringify({{ id: nextAssetId, name }}), {{ status: 201 }});
+              }}
+              return new Response('Not Found', {{ status: 404 }});
+            }};
+
+            const ghEnv = {{ GH_TOKEN: 'ghp_test', LICENSE_ED25519_PRIVATE_KEY: pkcs8B64 }};
+            const mgr = createLicenseManager();
+            const nowMs = 1766022000 * 1000;
+            const gen1 = await mgr.handleLicenseCommand('genkey', 'buyer-1', ghEnv, nowMs);
+            const key1 = gen1.text.match(/KLAB-[A-Z0-9]{{4}}-[A-Z0-9]{{4}}-[A-Z0-9]{{4}}-[A-Z0-9]{{4}}/)[0];
+
+            // Now fail all uploads -> genkey 2 fails, but key1 is still intact in store!
+            failUploads = true;
+            let gen2Err = '';
+            try {{
+              await mgr.handleLicenseCommand('genkey', 'buyer-2', ghEnv, nowMs + 1000);
+            }} catch (err) {{
+              gen2Err = String(err && err.message ? err.message : err);
+            }}
+            const infoAfterFail = await mgr.handleLicenseCommand('keyinfo', key1, ghEnv, nowMs + 2000);
+
+            // 2. KV listkeys uses metadata and makes 0 kv.get() calls
+            const kvMap = new Map();
+            const kvMeta = new Map();
+            let kvGetCalls = 0;
+            const kv = {{
+              async get(k) {{ kvGetCalls += 1; return kvMap.has(k) ? kvMap.get(k) : null; }},
+              async put(k, v, opts) {{ kvMap.set(k, v); if (opts && opts.metadata) kvMeta.set(k, opts.metadata); }},
+              async list({{ prefix = '' }} = {{}}) {{
+                return {{
+                  keys: [...kvMap.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({{ name, metadata: kvMeta.get(name) }})),
+                  list_complete: true,
+                }};
+              }},
+            }};
+            const kvEnv = {{ KERNELAB_LICENSES: kv, LICENSE_ED25519_PRIVATE_KEY: pkcs8B64 }};
+            await mgr.handleLicenseCommand('genkey', 'meta-a', kvEnv, nowMs);
+            await mgr.handleLicenseCommand('genkey', 'meta-b', kvEnv, nowMs + 1000);
+            kvGetCalls = 0;
+            const listView = await mgr.handleLicenseCommand('listkeys', '', kvEnv, nowMs + 2000);
+
+            console.log(JSON.stringify({{
+              gen2Failed: gen2Err.includes('503') || gen2Err.includes('Failed'),
+              key1StillReadable: infoAfterFail.text.includes(key1) && infoAfterFail.text.includes('buyer-1'),
+              remainingAssetCount: release.assets.length,
+              kvGetCallsDuringList: kvGetCalls,
+              listHasBoth: listView.text.includes('meta-a') && listView.text.includes('meta-b'),
+            }}));
+            """
+        )
+        self.assertTrue(out["gen2Failed"])
+        self.assertTrue(out["key1StillReadable"])
+        self.assertEqual(out["remainingAssetCount"], 1)
+        self.assertEqual(out["kvGetCallsDuringList"], 0)
+        self.assertTrue(out["listHasBoth"])
 
     def test_telegram_admin_license_commands_auth_and_lifecycle(self) -> None:
         out = self.run_node(

@@ -7,7 +7,6 @@ import re
 from pathlib import Path
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent.parent
-MANAGER_FIELDS = {"aliases", "display", "repo", "ref", "setup", "susfs", "susfs_ref", "notes", "apk"}
 
 
 class ValidationError(Exception):
@@ -32,26 +31,6 @@ def read_json(path: Path, root: Path | None = None) -> dict:
         raise ValidationError(f"Unable to read valid JSON from {label}: {exc}") from exc
     require(isinstance(value, dict), f"{label} must contain a JSON object")
     return value
-
-
-def read_env(path: Path, root: Path | None = None) -> dict[str, str]:
-    base = root or DEFAULT_ROOT
-    values: dict[str, str] = {}
-    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        line = raw.split("#", 1)[0].strip()
-        if not line or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        loc = f"{rel_label(path, base)}:{number}"
-        require(bool(re.fullmatch(r"[A-Z][A-Z0-9_]*", key)), f"Invalid env key at {loc}")
-        require(key not in values, f"Duplicate env key '{key}' at {loc}")
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
-            value = value[1:-1]
-        require(not any(c in value for c in "\x00\n\r\t"), f"Control character in {key} at {loc}")
-        values[key] = value
-    return values
 
 
 def section_inputs(text: str, section: str, label: str) -> list[str]:

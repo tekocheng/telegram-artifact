@@ -40,7 +40,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: telegram-news-feed
+  group: news-feed
   cancel-in-progress: false
 
 jobs:
@@ -65,10 +65,13 @@ jobs:
           import hashlib
           import json
           import os
+          import re
           import sys
+          import urllib.request
           from pathlib import Path
 
           sys.path.insert(0, "scripts")
+          import gh_http
           from news.common import STATE_RELEASE_TAG, utc_now_iso
           from news.state import GitHubReleaseStateStore, normalize_state
 
@@ -85,6 +88,33 @@ jobs:
           cfg_bytes = cfg_path.read_bytes()
           cfg_sha256 = hashlib.sha256(cfg_bytes).hexdigest()
 
+          # Also snapshot kernelab-pro-licenses draft release asset if present.
+          licenses_data = None
+          licenses_sha256 = ""
+          asset_re = re.compile(r"^licenses(?:-(\d+)(?:-[a-z0-9]+)?)?\.json$", re.I)
+          try:
+              releases = gh_http.http_get_json(
+                  f"https://api.github.com/repos/{repo}/releases?per_page=100",
+                  token=token,
+              )
+              lic_rel = next(
+                  (r for r in (releases or []) if isinstance(r, dict) and str(r.get("tag_name") or "").lower() == "kernelab-pro-licenses"),
+                  None,
+              )
+              if lic_rel:
+                  cand = [a for a in (lic_rel.get("assets") or []) if isinstance(a, dict) and asset_re.match(str(a.get("name") or ""))]
+                  if cand:
+                      cand.sort(key=lambda a: (int(asset_re.match(str(a.get("name") or "")).group(1) or 0), int(a.get("id") or 0)), reverse=True)
+                      raw_bytes = gh_http.http_get_bytes(
+                          f"https://api.github.com/repos/{repo}/releases/assets/{cand[0]['id']}",
+                          headers={**gh_http.github_headers(token), "Accept": "application/octet-stream"},
+                      )
+                      licenses_data = json.loads(raw_bytes.decode("utf-8"))
+                      lic_canonical = json.dumps(licenses_data, separators=(",", ":"), sort_keys=True)
+                      licenses_sha256 = hashlib.sha256(lic_canonical.encode("utf-8")).hexdigest()
+          except Exception as exc:
+              print(f"::warning::Skipping kernelab-pro-licenses snapshot: {exc}")
+
           bundle = {
               "v": 1,
               "exported_at": utc_now_iso(),
@@ -92,6 +122,9 @@ jobs:
               "state_tag": STATE_RELEASE_TAG,
               "state": state,
               "state_sha256": state_sha256,
+              "licenses_tag": "kernelab-pro-licenses",
+              "licenses": licenses_data,
+              "licenses_sha256": licenses_sha256,
               "configs": {
                   "config/news-feeds.json": {
                       "sha256": cfg_sha256,

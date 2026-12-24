@@ -350,7 +350,18 @@ async function kvGetKey(kv, key) {
 }
 
 async function kvPutKey(kv, record) {
-  await kv.put(`${KV_KEY_PREFIX}${record.key}`, JSON.stringify(record));
+  const metadata = {
+    key: record.key,
+    tier: record.tier,
+    note: record.note,
+    max_devices: record.max_devices,
+    bound_devices: Array.isArray(record.devices) ? record.devices.length : 0,
+    created_at: record.created_at,
+    updated_at: record.updated_at,
+    expires_at: record.expires_at,
+    revoked: record.revoked,
+  };
+  await kv.put(`${KV_KEY_PREFIX}${record.key}`, JSON.stringify(record), { metadata });
   if (typeof kv.list !== "function") {
     let idx = [];
     try {
@@ -370,16 +381,34 @@ async function kvPutKey(kv, record) {
 }
 
 async function kvListKeys(kv) {
-  const names = [];
+  const records = [];
+  const legacyNames = [];
   if (typeof kv.list === "function") {
     let cursor;
     for (let page = 0; page < 20; page += 1) {
       const res = await kv.list({ prefix: KV_KEY_PREFIX, ...(cursor ? { cursor } : {}) });
       const items = res && Array.isArray(res.keys) ? res.keys : [];
       for (const item of items) {
-        if (item && typeof item.name === "string" && item.name.startsWith(KV_KEY_PREFIX)) {
-          names.push(item.name.slice(KV_KEY_PREFIX.length));
+        if (!item || typeof item.name !== "string" || !item.name.startsWith(KV_KEY_PREFIX)) continue;
+        const key = item.name.slice(KV_KEY_PREFIX.length);
+        const meta = item.metadata;
+        if (meta && typeof meta === "object" && meta.key === key) {
+          const boundCount = Number.isInteger(Number(meta.bound_devices)) && Number(meta.bound_devices) >= 0
+            ? Number(meta.bound_devices)
+            : 0;
+          const rec = normalizeLicenseRecord(
+            {
+              ...meta,
+              devices: boundCount > 0 ? Array.from({ length: boundCount }, (_, i) => String(i).padStart(64, "0")) : [],
+            },
+            key
+          );
+          if (rec) {
+            records.push(rec);
+            continue;
+          }
         }
+        legacyNames.push(key);
       }
       if (!res || res.list_complete || !res.cursor) break;
       cursor = res.cursor;
@@ -391,15 +420,14 @@ async function kvListKeys(kv) {
       if (Array.isArray(parsed)) {
         for (const k of parsed) {
           const clean = normalizeLicenseKey(k);
-          if (clean) names.push(clean);
+          if (clean) legacyNames.push(clean);
         }
       }
     }
   }
 
-  const records = [];
-  for (let i = 0; i < names.length; i += 25) {
-    const chunk = names.slice(i, i + 25);
+  for (let i = 0; i < legacyNames.length; i += 25) {
+    const chunk = legacyNames.slice(i, i + 25);
     const loaded = await Promise.all(chunk.map((k) => kvGetKey(kv, k)));
     for (const rec of loaded) {
       if (rec) records.push(rec);
@@ -484,20 +512,40 @@ async function ghDownloadReleaseAssetText(env, repo, assetId) {
   return res.text();
 }
 
+const LICENSE_ASSET_RE = /^licenses(?:-(\d+)(?:-[a-z0-9]+)?)?\.json$/i;
+
+function ghPickLatestLicenseAsset(assets) {
+  const matches = (Array.isArray(assets) ? assets : []).filter(
+    (a) => a && typeof a.name === "string" && LICENSE_ASSET_RE.test(a.name)
+  );
+  if (matches.length === 0) return { asset: null, all: [] };
+  matches.sort((a, b) => {
+    const mA = a.name.match(LICENSE_ASSET_RE);
+    const mB = b.name.match(LICENSE_ASSET_RE);
+    const tsA = mA && mA[1] ? Number(mA[1]) : 0;
+    const tsB = mB && mB[1] ? Number(mB[1]) : 0;
+    if (tsB !== tsA) return tsB - tsA;
+    const updA = Date.parse(String(a.updated_at || a.created_at || "")) || 0;
+    const updB = Date.parse(String(b.updated_at || b.created_at || "")) || 0;
+    if (updB !== updA) return updB - updA;
+    return Number(b.id || 0) - Number(a.id || 0);
+  });
+  return { asset: matches[0], all: matches };
+}
+
 async function ghLoadStore(env) {
   const repo = licenseRepoFromEnv(env);
   const release = await ghFindLicenseRelease(env, repo);
   if (!release) {
-    return { repo, release: null, asset: null, data: { v: 1, updated_at: "", keys: {} } };
+    return { repo, release: null, asset: null, allLicenseAssets: [], data: { v: 1, updated_at: "", keys: {} } };
   }
-  const assets = Array.isArray(release.assets) ? release.assets : [];
-  const asset = assets.find((a) => a && a.name === LICENSE_ASSET_NAME) || null;
+  const { asset, all: allLicenseAssets } = ghPickLatestLicenseAsset(release.assets);
   if (!asset) {
-    return { repo, release, asset: null, data: { v: 1, updated_at: "", keys: {} } };
+    return { repo, release, asset: null, allLicenseAssets: [], data: { v: 1, updated_at: "", keys: {} } };
   }
   const rawText = (await ghDownloadReleaseAssetText(env, repo, asset.id)).trim();
   if (!rawText) {
-    return { repo, release, asset, data: { v: 1, updated_at: "", keys: {} } };
+    return { repo, release, asset, allLicenseAssets, data: { v: 1, updated_at: "", keys: {} } };
   }
   let parsed;
   try {
@@ -518,8 +566,16 @@ async function ghLoadStore(env) {
     repo,
     release,
     asset,
+    allLicenseAssets,
     data: { v: 1, updated_at: String(parsed.updated_at || ""), keys },
   };
+}
+
+class GhStoreConflictError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "GhStoreConflictError";
+  }
 }
 
 async function ghSaveStore(env, loaded, data) {
@@ -545,21 +601,14 @@ async function ghSaveStore(env, loaded, data) {
     release = await createRes.json();
   }
 
-  if (loaded.asset && loaded.asset.id !== undefined && loaded.asset.id !== null) {
-    const delRes = await ghFetch(
-      env,
-      `/repos/${repo}/releases/assets/${encodeURIComponent(loaded.asset.id)}`,
-      { method: "DELETE" }
-    );
-    if (!delRes.ok && delRes.status !== 404) {
-      throw new Error(`Failed to replace licenses.json asset (HTTP ${delRes.status}).`);
-    }
-  }
-
   const uploadBase = release.upload_url
     ? String(release.upload_url).replace(/\{[^}]*\}$/, "")
     : `https://uploads.github.com/repos/${repo}/releases/${encodeURIComponent(release.id)}/assets`;
-  const uploadUrl = `${uploadBase}?name=${encodeURIComponent(LICENSE_ASSET_NAME)}`;
+  const randSuffix = Math.floor(Math.random() * 0xffff)
+    .toString(16)
+    .padStart(4, "0");
+  const newAssetName = `licenses-${Date.now()}-${randSuffix}.json`;
+  const uploadUrl = `${uploadBase}?name=${encodeURIComponent(newAssetName)}`;
   const payloadText = JSON.stringify(
     {
       v: 1,
@@ -570,6 +619,8 @@ async function ghSaveStore(env, loaded, data) {
     2
   );
 
+  // Upload the new version BEFORE deleting old assets so a failed upload never wipes keys.
+  let uploadedAsset = null;
   let lastStatus = 0;
   let lastErr = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -585,19 +636,52 @@ async function ghSaveStore(env, loaded, data) {
         },
         body: payloadText,
       });
-      if (uploadRes.ok) return;
+      if (uploadRes.ok) {
+        try {
+          uploadedAsset = await uploadRes.json();
+        } catch {
+          uploadedAsset = { name: newAssetName };
+        }
+        break;
+      }
       lastStatus = uploadRes.status;
+      if (uploadRes.status === 422) {
+        throw new GhStoreConflictError("Concurrent license asset upload conflict (HTTP 422).");
+      }
       if (uploadRes.status < 500 && uploadRes.status !== 429) {
         break;
       }
     } catch (err) {
+      if (err instanceof GhStoreConflictError) throw err;
       lastErr = err;
     }
   }
-  if (lastStatus) {
-    throw new Error(`Failed to upload licenses.json asset (HTTP ${lastStatus}).`);
+  if (!uploadedAsset) {
+    if (lastStatus) {
+      throw new Error(`Failed to upload ${newAssetName} asset (HTTP ${lastStatus}).`);
+    }
+    throw lastErr || new Error(`Failed to upload ${newAssetName} asset.`);
   }
-  throw lastErr || new Error("Failed to upload licenses.json asset.");
+
+  const newId = uploadedAsset && uploadedAsset.id !== undefined && uploadedAsset.id !== null
+    ? String(uploadedAsset.id)
+    : "";
+  const oldAssets = Array.isArray(loaded.allLicenseAssets) && loaded.allLicenseAssets.length > 0
+    ? loaded.allLicenseAssets
+    : loaded.asset
+      ? [loaded.asset]
+      : [];
+  for (const old of oldAssets) {
+    if (!old || old.id === undefined || old.id === null) continue;
+    if (newId && String(old.id) === newId) continue;
+    try {
+      await ghFetch(env, `/repos/${repo}/releases/assets/${encodeURIComponent(old.id)}`, {
+        method: "DELETE",
+      });
+    } catch {
+      // Best-effort cleanup; newest timestamped asset is already safely uploaded.
+    }
+  }
 }
 
 // --- Unified store operations ---
@@ -622,6 +706,7 @@ async function storeListKeys(env) {
 
 async function storeMutateKey(env, key, mutatorFn) {
   if (hasKvBinding(env)) {
+    // shortcut: Cloudflare KV is eventually consistent (~60s), so parallel activations on the same key can race; upgrade to D1/Durable Object if concurrent Pro sales grow.
     const existing = await kvGetKey(env.KERNELAB_LICENSES, key);
     const outcome = await mutatorFn(existing);
     if (outcome && outcome.save && outcome.record) {
@@ -629,14 +714,23 @@ async function storeMutateKey(env, key, mutatorFn) {
     }
     return outcome;
   }
-  const loaded = await ghLoadStore(env);
-  const existing = loaded.data.keys[key] || null;
-  const outcome = await mutatorFn(existing);
-  if (outcome && outcome.save && outcome.record) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const loaded = await ghLoadStore(env);
+    const existing = loaded.data.keys[key] || null;
+    const outcome = await mutatorFn(existing);
+    if (!outcome || !outcome.save || !outcome.record) {
+      return outcome;
+    }
     loaded.data.keys[outcome.record.key] = outcome.record;
-    await ghSaveStore(env, loaded, loaded.data);
+    try {
+      await ghSaveStore(env, loaded, loaded.data);
+      return outcome;
+    } catch (err) {
+      if (err instanceof GhStoreConflictError && attempt < 2) continue;
+      throw err;
+    }
   }
-  return outcome;
+  throw new Error("License store conflict after retries.");
 }
 
 async function storeCreateUniqueKey(env, buildRecordFn) {
@@ -652,14 +746,24 @@ async function storeCreateUniqueKey(env, buildRecordFn) {
     }
     throw new Error("Failed to generate a unique license key.");
   }
-  const loaded = await ghLoadStore(env);
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const candidate = generateLicenseKey();
-    if (!loaded.data.keys[candidate]) {
-      const record = buildRecordFn(candidate);
-      loaded.data.keys[candidate] = record;
+  for (let writeAttempt = 0; writeAttempt < 3; writeAttempt += 1) {
+    const loaded = await ghLoadStore(env);
+    let record = null;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const candidate = generateLicenseKey();
+      if (!loaded.data.keys[candidate]) {
+        record = buildRecordFn(candidate);
+        loaded.data.keys[candidate] = record;
+        break;
+      }
+    }
+    if (!record) throw new Error("Failed to generate a unique license key.");
+    try {
       await ghSaveStore(env, loaded, loaded.data);
       return record;
+    } catch (err) {
+      if (err instanceof GhStoreConflictError && writeAttempt < 2) continue;
+      throw err;
     }
   }
   throw new Error("Failed to generate a unique license key.");
@@ -888,6 +992,7 @@ export function createLicenseManager(options = {}) {
     ? options.rateLimitMaxBuckets
     : 2000;
 
+  // shortcut: per-isolate in-memory rate limiter resets on recycle and is not shared across Cloudflare edges; pair with a Cloudflare WAF Rate Limiting rule on /api/license/*.
   const rateBuckets = new Map();
 
   function pruneExpiredBuckets(nowMs) {

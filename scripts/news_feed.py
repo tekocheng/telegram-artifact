@@ -30,7 +30,6 @@ from news.common import (  # noqa: E402,F401
     _extract_img_from_html,
     _format_hashtags,
     _format_release_tag_display,
-    _self_repo_url_patterns,
     _strip_html,
     _xml_local,
     apply_feed_topic,

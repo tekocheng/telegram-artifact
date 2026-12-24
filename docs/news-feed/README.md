@@ -75,7 +75,7 @@ The Worker Cron uses the same `GH_TOKEN` (`Actions: Read and write`), `GH_REPO` 
 | `aospa-modules` | `github_commits` | `aospa-shadedark/android_kernel_xiaomi_sm8450-modules` (`calcite`) | No | Yes | Tracks AOSPA sm8450 modules commits with burst grouping. |
 | `evox-66` | `github_commits` | `Evolution-X-Devices/kernel_xiaomi_sm8450` (`cnb-6.6`) | No | Yes | Tracks Evolution X 6.6 kernel commits with burst grouping. |
 | `pixelos-66` | `github_commits` | `tgiraud2007/android_kernel_xiaomi_sm8450-6.6` (`seventeen`) | No | Yes | Tracks PixelOS 6.6 kernel commits with burst grouping. |
-| `bianca-66` | `github_commits` | `nekoshirro/platform_kernel_xiaomi_marble` (`17-6.6`) | No | Yes | Tracks Bianca Project AOSPA 6.6 kernel commits with burst grouping. |
+| `bianca-66` | `github_commits` | `nekoshirro/platform_kernel_xiaomi_marble` (`17-6.6`) | No | Yes | Tracks Bianca Project AOSP 6.6 kernel commits with burst grouping. |
 | `pzqqt-marble-ci` | `github_actions` | `Pzqqt/android_kernel_xiaomi_marble` (`.github/workflows/build.yml`) | No | Yes | Tracks successful CI runs with duration & artifacts. |
 | `phoronix-linux` | `rss` | `https://www.phoronix.com/rss.php` | No | Yes | Keyword-filtered Linux/kernel news with caption-safe image preview. |
 | `kernel-org` | `rss` | `https://www.kernel.org/feeds/kdist.xml` | No | Yes | Branch-aware mainline/stable/5.10/6.6/6.12 kernel releases. |

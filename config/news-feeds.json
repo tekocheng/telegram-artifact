@@ -240,7 +240,7 @@
       "enabled": true,
       "respect_quiet_hours": true,
       "group_commits": true,
-      "hashtags": ["#BiancaProject", "#AOSPA", "#Kernel66", "#marble"],
+      "hashtags": ["#BiancaProject", "#Kernel66", "#marble"],
       "admin_build_actions": ["preflight-bianca"],
       "max_posts_per_run": 1
     },

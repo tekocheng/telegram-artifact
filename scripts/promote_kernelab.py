@@ -474,10 +474,11 @@ def http_download_file(
     attempts = max(1, retries)
     last_err: Exception | None = None
     part_path = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.part")
+    opener = urllib.request.build_opener(gh_http._SafeRedirectHandler())
     for attempt in range(1, attempts + 1):
         req = urllib.request.Request(url, headers=headers, method="GET")
         try:
-            with gh_http._SAFE_REDIRECT_OPENER.open(req, timeout=timeout) as resp, part_path.open("wb") as out:
+            with opener.open(req, timeout=timeout) as resp, part_path.open("wb") as out:
                 while True:
                     chunk = resp.read(65536)
                     if not chunk:

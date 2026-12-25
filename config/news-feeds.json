@@ -255,7 +255,8 @@
       "branch_hashtags": {
         "bouquet_ci": ["#BouquetKernel"],
         "bouquet": ["#BouquetKernel"],
-        "melt": ["#MeltKernel"]
+        "melt": ["#MeltKernel"],
+        "melt-rebase-4LazyGoogle": ["#MeltKernel"]
       },
       "conclusions": ["success"],
       "workflows": [".github/workflows/build.yml"],

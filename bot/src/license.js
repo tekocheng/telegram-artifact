@@ -604,10 +604,10 @@ async function ghSaveStore(env, loaded, data) {
   const uploadBase = release.upload_url
     ? String(release.upload_url).replace(/\{[^}]*\}$/, "")
     : `https://uploads.github.com/repos/${repo}/releases/${encodeURIComponent(release.id)}/assets`;
-  const randSuffix = Math.floor(Math.random() * 0xffff)
-    .toString(16)
-    .padStart(4, "0");
-  const newAssetName = `licenses-${Date.now()}-${randSuffix}.json`;
+  const prevMatch = loaded.asset && loaded.asset.name ? String(loaded.asset.name).match(LICENSE_ASSET_RE) : null;
+  const prevSeq = prevMatch && prevMatch[1] ? Number(prevMatch[1]) : 0;
+  // Deterministic monotonic sequence triggers GitHub HTTP 422 on concurrent writers so CAS retry merges cleanly.
+  const newAssetName = `licenses-${Math.max(prevSeq + 1, 1)}.json`;
   const uploadUrl = `${uploadBase}?name=${encodeURIComponent(newAssetName)}`;
   const payloadText = JSON.stringify(
     {

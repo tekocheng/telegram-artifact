@@ -497,6 +497,28 @@ console.log("WORKER_KLPROMOTE_OK");
         self.assertEqual(proc.returncode, 0, msg=f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
         self.assertIn("WORKER_KLPROMOTE_OK", proc.stdout)
 
+    def test_http_download_file_uses_safe_redirect_opener(self) -> None:
+        import io
+        import urllib.request
+
+        class _FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class _FakeOpener:
+            def open(self, req, timeout=0):
+                return _FakeResp(b"hello-apk-bytes")
+
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "out.bin"
+            with mock.patch.object(urllib.request, "build_opener", return_value=_FakeOpener()) as m_build:
+                pk.http_download_file("https://example.com/a.apk", dest, token="tok")
+            self.assertTrue(m_build.called)
+            self.assertEqual(dest.read_bytes(), b"hello-apk-bytes")
+
 
 if __name__ == "__main__":
     unittest.main()

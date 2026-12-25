@@ -184,6 +184,10 @@ jobs:
           from pathlib import Path
 
           sys.path.insert(0, "scripts")
+          import re
+          import time
+          import urllib.parse
+          import gh_http
           from news.common import STATE_RELEASE_TAG
           from news.state import GitHubReleaseStateStore, normalize_state
 
@@ -199,6 +203,7 @@ jobs:
               raise SystemExit(f"SHA-256 mismatch for {STATE_RELEASE_TAG}: expected {expected_sha}, got {actual_sha}")
 
           dry_run = os.environ.get("DRY_RUN", "false").lower() == "true"
+          scope = os.environ.get("SCOPE", "all").strip().lower() or "all"
           repo = os.environ["GITHUB_REPOSITORY"]
           token = os.environ["GH_TOKEN"]
           if dry_run:
@@ -207,11 +212,70 @@ jobs:
               GitHubReleaseStateStore(repo, token).save(state)
               print(f"Restored {STATE_RELEASE_TAG} ({len(state.get('feeds', {}))} feeds, sha256={actual_sha})")
 
+          lic_status = "skipped (scope=news)"
+          if scope == "all" and isinstance(bundle.get("licenses"), dict):
+              lic_data = bundle["licenses"]
+              lic_canonical = json.dumps(lic_data, separators=(",", ":"), sort_keys=True)
+              lic_actual_sha = hashlib.sha256(lic_canonical.encode("utf-8")).hexdigest()
+              lic_expected_sha = str(bundle.get("licenses_sha256") or "").strip().lower()
+              if lic_expected_sha and lic_actual_sha != lic_expected_sha:
+                  raise SystemExit(f"SHA-256 mismatch for kernelab-pro-licenses: expected {lic_expected_sha}, got {lic_actual_sha}")
+              if dry_run:
+                  lic_status = f"verified ({len(lic_data.get('keys', {}))} keys, sha256={lic_actual_sha[:12]})"
+                  print(f"DRY RUN: verified kernelab-pro-licenses ({len(lic_data.get('keys', {}))} keys, sha256={lic_actual_sha})")
+              else:
+                  asset_re = re.compile(r"^licenses(?:-(\d+)(?:-[a-z0-9]+)?)?\.json$", re.I)
+                  releases = gh_http.http_get_json(f"https://api.github.com/repos/{repo}/releases?per_page=100", token=token)
+                  lic_rel = next(
+                      (r for r in (releases or []) if isinstance(r, dict) and str(r.get("tag_name") or "").lower() == "kernelab-pro-licenses"),
+                      None,
+                  )
+                  import urllib.request
+                  def _gh_req(url, method="GET", body=None, content_type="application/json"):
+                      hdrs = {**gh_http.github_headers(token), "Content-Type": content_type}
+                      req = urllib.request.Request(url, data=body, headers=hdrs, method=method)
+                      with urllib.request.urlopen(req, timeout=30) as resp:
+                          raw = resp.read()
+                          return json.loads(raw.decode("utf-8")) if raw else {}
+                  if not lic_rel:
+                      lic_rel = _gh_req(
+                          f"https://api.github.com/repos/{repo}/releases",
+                          method="POST",
+                          body=json.dumps({
+                              "tag_name": "kernelab-pro-licenses",
+                              "name": "KerneLab Pro Licenses (Internal)",
+                              "body": "Internal KerneLab Pro license store.",
+                              "draft": True,
+                              "prerelease": False,
+                          }).encode("utf-8"),
+                      )
+                  old_assets = [a for a in (lic_rel.get("assets") or []) if isinstance(a, dict) and asset_re.match(str(a.get("name") or ""))]
+                  max_seq = max((int(asset_re.match(str(a.get("name") or "")).group(1) or 0) for a in old_assets), default=0)
+                  new_name = f"licenses-{max(max_seq + 1, int(time.time() * 1000))}.json"
+                  upload_base = re.sub(r"\{[^}]*\}$", "", str(lic_rel.get("upload_url") or f"https://uploads.github.com/repos/{repo}/releases/{lic_rel['id']}/assets"))
+                  upload_url = f"{upload_base}?name={urllib.parse.quote(new_name)}"
+                  payload_bytes = (json.dumps(lic_data, indent=2) + "\n").encode("utf-8")
+                  uploaded = _gh_req(upload_url, method="POST", body=payload_bytes)
+                  new_id = str(uploaded.get("id") or "") if isinstance(uploaded, dict) else ""
+                  for old in old_assets:
+                      if new_id and str(old.get("id") or "") == new_id:
+                          continue
+                      try:
+                          _gh_req(f"https://api.github.com/repos/{repo}/releases/assets/{old['id']}", method="DELETE")
+                      except Exception:
+                          pass
+                  lic_status = f"restored ({len(lic_data.get('keys', {}))} keys, sha256={lic_actual_sha[:12]})"
+                  print(f"Restored kernelab-pro-licenses ({len(lic_data.get('keys', {}))} keys, sha256={lic_actual_sha})")
+          elif scope == "all":
+              lic_status = "none in bundle"
+
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
           if summary_path:
               with Path(summary_path).open("a", encoding="utf-8") as fh:
                   mode = "Dry-Run Preview" if dry_run else "Restored"
                   fh.write(f"### Telegram State Restore ({mode})\n\n")
+                  fh.write(f"- **Scope**: `{scope}`\n")
                   fh.write(f"- **State Tag**: `{STATE_RELEASE_TAG}` ({len(state.get('feeds', {}))} feeds)\n")
                   fh.write(f"- **Verified SHA-256**: `{actual_sha}`\n")
+                  fh.write(f"- **Licenses**: {lic_status}\n")
           PY

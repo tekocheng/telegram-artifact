@@ -2197,6 +2197,45 @@ class TelegramBotWorkerTests(unittest.TestCase):
         self.assertIn("Smart Auto-Build", health_msg)
         self.assertIn("Telegram News Feed", health_msg)
 
+    def test_lto_auto_defaults_and_commands(self) -> None:
+        out = self.run_node(
+            """
+            import {
+              parseQuickCommand,
+              parseDryRunCommand,
+              parseRebuildCommand,
+              decodeState,
+              buildWorkflowPayload,
+              OPS_ACTIONS,
+            } from './bot/worker.js';
+
+            const biancaQuick = parseQuickCommand('aosp', 'bianca ksu');
+            const explicitAuto = parseQuickCommand('aosp', 'bianca ksu lto=auto');
+            const drDefault = parseDryRunCommand('bianca ksu');
+            const drAuto = parseDryRunCommand('bianca ksu lto=auto');
+            const rbAuto = parseRebuildCommand('marble-r1 lto=auto');
+            const decAuto = decodeState('a:2:1:ln0am10:0:go');
+            const payloadAuto = buildWorkflowPayload(decAuto.state);
+            const autoBuildOp = OPS_ACTIONS.find((a) => a.id === 'auto-build');
+            console.log(JSON.stringify({
+              biancaLto: biancaQuick.inputs.lto,
+              explicitAutoLto: explicitAuto.inputs.lto,
+              drDefaultLto: drDefault.inputs.lto,
+              drAutoLto: drAuto.inputs.lto,
+              rbAutoLto: rbAuto.inputs.override_lto,
+              payloadAutoLto: payloadAuto.inputs.lto,
+              opAutoLto: autoBuildOp.inputs.lto,
+            }));
+            """
+        )
+        self.assertEqual(out["biancaLto"], "auto")
+        self.assertEqual(out["explicitAutoLto"], "auto")
+        self.assertEqual(out["drDefaultLto"], "auto")
+        self.assertEqual(out["drAutoLto"], "auto")
+        self.assertEqual(out["rbAutoLto"], "auto")
+        self.assertEqual(out["payloadAutoLto"], "auto")
+        self.assertEqual(out["opAutoLto"], "auto")
+
 
 if __name__ == "__main__":
     unittest.main()

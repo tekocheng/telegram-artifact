@@ -82,7 +82,7 @@ export const OPS_ACTIONS = [
       nomount: "none",
       droidspaces: "false",
       extra_kconfig: "",
-      lto: "thin",
+      lto: "auto",
       uname_hash: "true",
       build_boot_img: "false",
       post_boot_tweaks: "false",

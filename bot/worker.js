@@ -364,7 +364,7 @@ const SUSFS_CODES = { l: "latest", s: "stable", n: "none" };
 
 const NOMOUNT_CODES = { n: "none", s: "stable", d: "dev" };
 
-const LTO_CODES = { t: "thin", f: "full", n: "none" };
+const LTO_CODES = { a: "auto", t: "thin", f: "full", n: "none" };
 
 const SCOPE_CODES = { i: "image-only", f: "full", m: "image-menu" };
 
@@ -374,7 +374,7 @@ const SUSFS_ORDER = ["l", "s", "n"];
 
 const NOMOUNT_ORDER = ["n", "s", "d"];
 
-const LTO_ORDER = ["t", "f", "n"];
+const LTO_ORDER = ["a", "t", "f", "n"];
 
 const SCOPE_ORDER = ["i", "f", "m"];
 
@@ -385,10 +385,10 @@ function nextIn(order, current) {
 
 function defaultState(kind) {
   if (kind === "p") {
-    return { kind: "p", m: 1, s: "l", nm: "n", d: 0, l: "t", sc: "i", h: 1, dr: 0, tw: 0, k: 0 };
+    return { kind: "p", m: 1, s: "l", nm: "n", d: 0, l: "a", sc: "i", h: 1, dr: 0, tw: 0, k: 0 };
   }
   if (kind === "a") {
-    return { kind: "a", src: 0, m: 1, s: "l", nm: "n", d: 0, l: "t", sc: "m", h: 1, dr: 0, tw: 0, k: 0 };
+    return { kind: "a", src: 0, m: 1, s: "l", nm: "n", d: 0, l: "a", sc: "m", h: 1, dr: 0, tw: 0, k: 0 };
   }
   if (kind === "l") {
     return { kind: "l", br: 0, vr: 0, nm: 1, dr: 0 };
@@ -856,7 +856,7 @@ export function parseQuickCommand(cmd, argsText) {
   };
   const revSusfs = { latest: "l", stable: "s", none: "n", off: "n" };
   const revNomount = { none: "n", off: "n", stable: "s", dev: "d" };
-  const revLto = { thin: "t", full: "f", none: "n", off: "n" };
+  const revLto = { auto: "a", thin: "t", full: "f", none: "n", off: "n" };
   const revScope = { "image-only": "i", image: "i", full: "f", "image-menu": "m", menu: "m" };
 
   for (const raw of tokens) {
@@ -926,7 +926,7 @@ export function parseQuickCommand(cmd, argsText) {
       st.d = valLow === "true" || valLow === "1" || valLow === "on" || valLow === "yes" ? 1 : 0;
     } else if (key === "lto") {
       if (st.kind === "z") return { error: "Melt/Bouquet is locked to ThinLTO (lto cannot be changed)." };
-      if (!revLto[valLow]) return { error: "lto must be thin, full, or none" };
+      if (!revLto[valLow]) return { error: "lto must be auto, thin, full, or none" };
       st.l = revLto[valLow];
     } else if (key === "scope") {
       if (st.kind === "z") return { error: "Melt/Bouquet does not support 'scope'." };
@@ -1174,8 +1174,8 @@ export function parseRebuildCommand(argsText) {
       }
       inputs.override_nomount = mapped;
     } else if (key === "lto" || key === "override_lto") {
-      if (!["thin", "none", "full"].includes(valLow)) {
-        return { error: `Invalid LTO: '${val}'. Choices: thin, none, full` };
+      if (!["auto", "thin", "none", "full"].includes(valLow)) {
+        return { error: `Invalid LTO: '${val}'. Choices: auto, thin, none, full` };
       }
       inputs.override_lto = valLow;
     } else if (key === "manager" || key === "mgr" || key === "override_manager") {
@@ -1226,7 +1226,7 @@ export function parseDryRunCommand(argsText) {
     droidspaces: "false",
     extra_kconfig: "",
     toolchain: "auto",
-    lto: "thin",
+    lto: "auto",
     send_telegram: "true",
   };
   const mgrAlias = {
@@ -1326,8 +1326,8 @@ export function parseDryRunCommand(argsText) {
       inputs.nomount = mapped;
     } else if (key === "lto") {
       const mapped = valLow === "off" ? "none" : valLow;
-      if (!["thin", "none", "full"].includes(mapped)) {
-        return { error: `Invalid LTO: '${val}'. Choices: thin, none, full` };
+      if (!["auto", "thin", "none", "full"].includes(mapped)) {
+        return { error: `Invalid LTO: '${val}'. Choices: auto, thin, none, full` };
       }
       inputs.lto = mapped;
     } else if (key === "toolchain" || key === "tc") {

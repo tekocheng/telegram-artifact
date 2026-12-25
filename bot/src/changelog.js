@@ -208,7 +208,7 @@ export const FALLBACK_UPSTREAM_SOURCES = {
   lunaris: {
     display: "Lunaris",
     repo: "dhanush281/android_kernel_xiaomi_sm8450",
-    ref: "5.10.276",
+    ref: "16.2",
   },
   melt: {
     display: "Melt",

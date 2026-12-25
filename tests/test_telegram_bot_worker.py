@@ -71,7 +71,7 @@ class TelegramBotWorkerTests(unittest.TestCase):
             const payloads = [
               w.parseQuickCommand('aospa', 'ksu ksu-next susfs=stable nomount=stable droidspaces lto=full scope=image-only kconfig=ntsync,mglru nohash draft ref=uvite name=test tc=android-r596125'),
               w.parseQuickCommand('aosp', 'evolutionx sukisu bakasu susfs=latest nomount=dev droidspaces lto=thin scope=full kconfig=bbr ref=lineage-22 name=myk tc=auto'),
-              w.parseQuickCommand('melt', 'susfs=stable kconfig=ntsync,mglru nohash draft ref=melt-rebase name=MyMelt tc=llvm-slim-23.1.7'),
+              w.parseQuickCommand('melt', 'susfs=stable kconfig=ntsync,mglru nohash draft ref=melt-rebase name=MyMelt tc=llvm-slim-23.1.8'),
               w.parseQuickCommand('bouquet', 'susfs=none draft'),
             ];
             const menus = [

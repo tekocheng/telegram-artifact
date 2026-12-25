@@ -142,10 +142,11 @@ export const KCONFIG_PRESETS = [
 ];
 
 export const TOOLCHAINS_PZQQT = [
-  "llvm-slim-23.1.7",
+  "llvm-slim-23.1.8",
   "android-r510928",
   "android-r596125",
   "android-r614150",
+  "alchemist-24",
   "llvm-23.1.8",
 ];
 

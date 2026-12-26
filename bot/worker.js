@@ -123,11 +123,11 @@ export const AOSP_SOURCES = [
 ];
 
 export const MANAGERS = [
-  { bit: 1, key: "kernelsu", input: "build_kernelsu", label: "KSU" },
-  { bit: 2, key: "kernelsu-next", input: "build_kernelsu_next", label: "KSU-Next" },
-  { bit: 4, key: "sukisu-nova", input: "build_sukisu_nova", label: "SukiSU" },
-  { bit: 8, key: "bakasu", input: "build_bakasu", label: "BakaSU" },
-  { bit: 16, key: "breksu", input: "build_breksu", label: "BreKSU" },
+  { bit: 1, key: "kernelsu", label: "KSU" },
+  { bit: 2, key: "kernelsu-next", label: "KSU-Next" },
+  { bit: 4, key: "sukisu-nova", label: "SukiSU" },
+  { bit: 8, key: "bakasu", label: "BakaSU" },
+  { bit: 16, key: "breksu", label: "BreKSU" },
 ];
 
 const MANAGER_MAX_MASK = MANAGERS.reduce((acc, m) => acc | m.bit, 0);
@@ -1086,7 +1086,7 @@ export function parseRebuildCommand(argsText) {
   const tokens = mergeKconfigTokens(argsText);
   if (tokens.length === 0) {
     return {
-      error: "Format: /rebuild <tag|run_id> [manager=...] [susfs=stable|latest|none] [nomount=stable|dev|none] [lto=thin|none|full] [kconfig=...] [index=1] [dry]",
+      error: "Format: /rebuild <tag|run_id> [manager=...] [susfs=stable|latest|none] [nomount=stable|dev|none] [lto=auto|thin|none|full] [kconfig=...] [index=1] [dry]",
     };
   }
   const target = tokens.shift();

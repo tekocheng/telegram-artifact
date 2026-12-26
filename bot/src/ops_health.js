@@ -84,7 +84,6 @@ export const OPS_ACTIONS = [
       extra_kconfig: "",
       lto: "auto",
       uname_hash: "true",
-      build_boot_img: "false",
       post_boot_tweaks: "false",
       publish_release: "false",
       force_build: "false",

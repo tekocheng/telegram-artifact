@@ -203,7 +203,7 @@ class TelegramBotWorkerTests(unittest.TestCase):
         dispatch_call = next(c for c in out["calls"] if "/dispatches" in c["url"])
         self.assertIn("/workflows/build-aospa.yml/dispatches", dispatch_call["url"])
         self.assertEqual(dispatch_call["body"]["ref"], "main")
-        self.assertEqual(dispatch_call["body"]["inputs"]["build_kernelsu"], "true")
+        self.assertEqual(dispatch_call["body"]["inputs"]["managers"], "kernelsu")
         self.assertEqual(dispatch_call["body"]["inputs"]["susfs"], "stable")
         self.assertEqual(dispatch_call["body"]["inputs"]["nomount"], "stable")
         self.assertEqual(dispatch_call["body"]["inputs"]["droidspaces"], "true")

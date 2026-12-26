@@ -242,7 +242,7 @@ console.log(JSON.stringify({ text: summary.text, parsed }));
                 if (san.text !== 'silent maintenance tonight') throw new Error('Swallowed leading silent: ' + JSON.stringify(san));
 
                 const q = parseQuickCommand('aospa', 'ksunext');
-                if (q.error || !q.inputs || q.inputs.build_kernelsu_next !== 'true') throw new Error('parseQuickCommand rejected ksunext');
+                if (q.error || !q.inputs || q.inputs.managers !== 'kernelsu-next') throw new Error('parseQuickCommand rejected ksunext');
                 const d = parseDryRunCommand('aospa suki');
                 if (d.error || !d.inputs || d.inputs.manager !== 'sukisu-nova') throw new Error('parseDryRunCommand rejected suki');
                 console.log('OK');

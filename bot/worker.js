@@ -172,11 +172,7 @@ export const BUILD_PRESETS = [
     workflow: "build-aospa.yml",
     inputs: {
       device: "marble",
-      build_kernelsu: "false",
-      build_kernelsu_next: "true",
-      build_sukisu_nova: "false",
-      build_bakasu: "false",
-      build_breksu: "false",
+      managers: "kernelsu-next",
       susfs: "latest",
       nomount: "none",
       droidspaces: "false",
@@ -195,11 +191,7 @@ export const BUILD_PRESETS = [
     workflow: "build-aospa.yml",
     inputs: {
       device: "marble",
-      build_kernelsu: "false",
-      build_kernelsu_next: "true",
-      build_sukisu_nova: "false",
-      build_bakasu: "false",
-      build_breksu: "false",
+      managers: "kernelsu-next",
       susfs: "stable",
       nomount: "stable",
       droidspaces: "true",
@@ -218,11 +210,7 @@ export const BUILD_PRESETS = [
     workflow: "build-aospa.yml",
     inputs: {
       device: "marble",
-      build_kernelsu: "true",
-      build_kernelsu_next: "true",
-      build_sukisu_nova: "true",
-      build_bakasu: "false",
-      build_breksu: "false",
+      managers: "kernelsu,kernelsu-next,sukisu-nova",
       susfs: "latest",
       nomount: "none",
       droidspaces: "false",
@@ -242,11 +230,7 @@ export const BUILD_PRESETS = [
     inputs: {
       device: "marble",
       kernel_source: "evolutionx",
-      build_kernelsu: "false",
-      build_kernelsu_next: "true",
-      build_sukisu_nova: "false",
-      build_bakasu: "false",
-      build_breksu: "false",
+      managers: "kernelsu-next",
       susfs: "latest",
       nomount: "none",
       droidspaces: "false",
@@ -266,11 +250,7 @@ export const BUILD_PRESETS = [
     inputs: {
       device: "marble",
       kernel_source: "lineage",
-      build_kernelsu: "false",
-      build_kernelsu_next: "true",
-      build_sukisu_nova: "false",
-      build_bakasu: "false",
-      build_breksu: "false",
+      managers: "kernelsu-next",
       susfs: "latest",
       nomount: "none",
       droidspaces: "false",
@@ -535,10 +515,7 @@ export function buildWorkflowPayload(st, overrides = {}) {
   const extraKconfig =
     overrides.extra_kconfig !== undefined ? overrides.extra_kconfig : extraKconfigFromMask(st.k);
 
-  const managerInputs = {};
-  for (const mgr of MANAGERS) {
-    managerInputs[mgr.input] = (st.m & mgr.bit) ? "true" : "false";
-  }
+  const managerInputs = { managers: managersFromMask(st.m).join(",") || "kernelsu" };
 
   if (st.kind === "p") {
     const inputs = {
